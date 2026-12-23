@@ -1,0 +1,318 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  FileText,
+  KeyRound,
+  LayoutDashboard,
+  MessageSquare,
+  Settings,
+} from 'lucide-react';
+import AdminAuthModal from './components/AdminAuthModal';
+import AdminDashboard from './components/AdminDashboard';
+import BotSimulator from './components/BotSimulator';
+import IntegrationSetup from './components/IntegrationSetup';
+import PdfArchive from './components/PdfArchive';
+import type {
+  AdminOverviewResponse,
+  AdminStats,
+  AppStatusResponse,
+  BotUser,
+  PdfRecord,
+  PointRequest,
+  StoreSettings,
+} from './types';
+
+type TabKey = 'dashboard' | 'simulator' | 'pdfs' | 'integration';
+
+const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof LayoutDashboard }> = [
+  { key: 'dashboard', label: 'Admin Dashboard', icon: LayoutDashboard },
+  { key: 'simulator', label: 'Bot Simulator', icon: MessageSquare },
+  { key: 'pdfs', label: 'PDF Archive', icon: FileText },
+  { key: 'integration', label: 'Integration Setup', icon: Settings },
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabKey>('dashboard');
+  const [status, setStatus] = useState<AppStatusResponse | null>(null);
+  const [adminToken, setAdminToken] = useState<string | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [users, setUsers] = useState<BotUser[]>([]);
+  const [pdfs, setPdfs] = useState<PdfRecord[]>([]);
+  const [pointRequests, setPointRequests] = useState<PointRequest[]>([]);
+  const [settings, setSettings] = useState<StoreSettings | null>(null);
+  const [stats, setStats] = useState<AdminStats | null>(null);
+  const [adminLoading, setAdminLoading] = useState(false);
+
+  const fetchStatus = useCallback(async () => {
+    const res = await fetch('/api/status', {
+      headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : undefined,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as AppStatusResponse;
+      setStatus(data);
+    }
+  }, [adminToken]);
+
+  const fetchAdminOverview = useCallback(async () => {
+    if (!adminToken) return;
+    setAdminLoading(true);
+    try {
+      const res = await fetch('/api/admin/overview', {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      if (res.status === 401) {
+        setAdminToken(null);
+        return;
+      }
+      if (res.ok) {
+        const data = (await res.json()) as AdminOverviewResponse;
+        setUsers(data.users);
+        setPdfs(data.pdfs);
+        setPointRequests(data.pointRequests);
+        setSettings(data.settings);
+        setStats(data.stats);
+      }
+    } finally {
+      setAdminLoading(false);
+    }
+  }, [adminToken]);
+
+  useEffect(() => {
+    void fetchStatus();
+  }, [fetchStatus]);
+
+  useEffect(() => {
+    if (adminToken) {
+      void fetchAdminOverview();
+    }
+  }, [adminToken, fetchAdminOverview]);
+
+  const handleAdjustPoints = async (
+    chatId: string,
+    options: { deltaPoints?: number; setPoints?: number; notifyUser?: boolean }
+  ): Promise<{ ok: boolean; error?: string; notified?: boolean }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(chatId)}/points`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(options),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; notified?: boolean };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not update points.' };
+    }
+    await fetchAdminOverview();
+    return { ok: true, notified: data.notified };
+  };
+
+  const handleResolveRequest = async (
+    requestId: string,
+    action: 'approve' | 'dismiss',
+    pointsToAdd?: number
+  ): Promise<{ ok: boolean; error?: string; notified?: boolean }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch(`/api/admin/point-requests/${encodeURIComponent(requestId)}/resolve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ action, pointsToAdd }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; notified?: boolean };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not resolve request.' };
+    }
+    await fetchAdminOverview();
+    return { ok: true, notified: data.notified };
+  };
+
+  const handleSaveSettings = async (
+    nextSettings: StoreSettings
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch('/api/admin/settings', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(nextSettings),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; settings?: StoreSettings };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not save policy.' };
+    }
+    if (data.settings) {
+      setSettings(data.settings);
+    }
+    await fetchAdminOverview();
+    return { ok: true };
+  };
+
+  const activeNav = NAV_ITEMS.find((n) => n.key === activeTab) || NAV_ITEMS[0];
+  const adminAuthenticated = Boolean(adminToken);
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+      {/* Sidebar */}
+      <aside className="w-full lg:w-64 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col justify-between">
+        <div>
+          <div className="px-6 py-5 border-b border-slate-200">
+            <span className="text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
+              Fayda Bot Console
+            </span>
+          </div>
+
+          <nav className="p-3 flex lg:flex-col gap-1 overflow-x-auto">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveTab(item.key)}
+                  className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'bg-teal-50 text-teal-800'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.key === 'dashboard' && adminAuthenticated && (stats?.pendingRequests ?? 0) > 0 && (
+                    <span className="text-xs font-mono tabular-nums font-semibold text-amber-700">
+                      {stats?.pendingRequests}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="hidden lg:block p-5 border-t border-slate-200 text-xs text-slate-500 space-y-1.5">
+          <p className="font-medium text-slate-700">Runtime Summary</p>
+          <p>
+            Fayda API:{' '}
+            <span className="font-medium text-slate-900">
+              {status?.fayda.ready ? 'Configured' : 'Not configured'}
+            </span>
+          </p>
+          <p>
+            Telegram Bot:{' '}
+            <span className="font-medium text-slate-900">
+              {status?.telegram.configured
+                ? status.telegram.botUsername
+                  ? `@${status.telegram.botUsername}`
+                  : 'Connected'
+                : 'Not configured'}
+            </span>
+          </p>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Bar Contract: Breadcrumb on left, 1 primary action on right */}
+        <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between gap-8">
+          <div className="min-w-0 flex items-center gap-2 text-sm">
+            <span className="text-slate-500 whitespace-nowrap">Fayda Bot Console</span>
+            <span className="text-slate-300" aria-hidden="true">/</span>
+            <h1 className="font-semibold text-slate-900 truncate">{activeNav.label}</h1>
+          </div>
+
+          <div className="shrink-0">
+            {adminAuthenticated ? (
+              <button
+                type="button"
+                onClick={() => setAdminToken(null)}
+                className="px-4 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Sign Out
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(true)}
+                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                {status?.adminClaimRequired ? 'Set Admin Passcode' : 'Admin Sign In'}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
+          {activeTab === 'dashboard' && (
+            <AdminDashboard
+              users={users}
+              pointRequests={pointRequests}
+              settings={settings}
+              stats={stats}
+              loading={adminLoading}
+              adminAuthenticated={adminAuthenticated}
+              claimRequired={Boolean(status?.adminClaimRequired)}
+              onRequireAuth={() => setAuthModalOpen(true)}
+              onRefresh={fetchAdminOverview}
+              onAdjustPoints={handleAdjustPoints}
+              onResolveRequest={handleResolveRequest}
+              onSaveSettings={handleSaveSettings}
+            />
+          )}
+
+          {activeTab === 'simulator' && (
+            <BotSimulator
+              faydaStatus={status?.fayda || null}
+              onPdfGenerated={() => {
+                if (adminToken) {
+                  void fetchAdminOverview();
+                }
+              }}
+            />
+          )}
+
+          {activeTab === 'pdfs' && (
+            <PdfArchive
+              pdfs={pdfs}
+              loading={adminLoading}
+              adminAuthenticated={adminAuthenticated}
+              onRequireAuth={() => setAuthModalOpen(true)}
+            />
+          )}
+
+          {activeTab === 'integration' && (
+            <IntegrationSetup
+              status={status}
+              adminToken={adminToken}
+              onRefreshStatus={fetchStatus}
+              onRequireAuth={() => setAuthModalOpen(true)}
+            />
+          )}
+        </main>
+      </div>
+
+      <AdminAuthModal
+        open={authModalOpen}
+        claimRequired={Boolean(status?.adminClaimRequired)}
+        onClose={() => setAuthModalOpen(false)}
+        onAuthenticated={(token) => setAdminToken(token)}
+      />
+    </div>
+  );
+}

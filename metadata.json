@@ -1,0 +1,6 @@
+{
+  "name": "Fayda Telegram Bot & eSignet Console",
+  "description": "Telegram bot server, Fayda eSignet OIDC/OTP adapter, and interactive PDF downloader simulator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

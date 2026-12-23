@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: fayda-pdf-telegram-bot
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/status
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_ADMIN_CHAT_ID
+        sync: false
+      - key: FAYDA_API_BASE_URL
+        sync: false
+      - key: FAYDA_API_KEY
+        sync: false
+      - key: ADMIN_PASSCODE
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
+      - key: FAYDA_FORGOT_API_URL
+        sync: false

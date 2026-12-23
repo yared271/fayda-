@@ -1,0 +1,963 @@
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import { PDF_DIR } from './store.ts';
+
+export interface FaydaConfigStatus {
+  apiBaseUrlConfigured: boolean;
+  apiBaseUrlHost: string | null;
+  apiKeyConfigured: boolean;
+  ready: boolean;
+  configError: string | null;
+}
+
+function isBlockedHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === 'ip6-localhost' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+
+  const ipVersion = net.isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 127 || a === 10 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  } else if (ipVersion === 6) {
+    if (host === '::1' || host === '::' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseAndValidateUrl(rawUrl: string): URL {
+  const trimmed = rawUrl.trim().replace(/\/+$/, '');
+  const parsed = new URL(trimmed);
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new Error('FAYDA_API_BASE_URL must use https:// or http://');
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    throw new Error(
+      `FAYDA_API_BASE_URL host "${parsed.hostname}" is a local/private address and cannot be reached from this server. Use a publicly reachable URL.`
+    );
+  }
+  return parsed;
+}
+
+export function getFaydaConfigStatus(): FaydaConfigStatus {
+  const rawBaseUrl = process.env.FAYDA_API_BASE_URL?.trim() || '';
+  const rawApiKey = process.env.FAYDA_API_KEY?.trim() || '';
+
+  let apiBaseUrlHost: string | null = null;
+  let configError: string | null = null;
+
+  if (rawBaseUrl) {
+    try {
+      const parsed = parseAndValidateUrl(rawBaseUrl);
+      apiBaseUrlHost = parsed.origin;
+    } catch (err) {
+      configError = err instanceof Error ? err.message : 'Invalid FAYDA_API_BASE_URL';
+    }
+  }
+
+  const apiBaseUrlConfigured = Boolean(rawBaseUrl && !configError);
+  const apiKeyConfigured = Boolean(rawApiKey);
+
+  return {
+    apiBaseUrlConfigured,
+    apiBaseUrlHost,
+    apiKeyConfigured,
+    ready: apiBaseUrlConfigured && apiKeyConfigured,
+    configError,
+  };
+}
+
+export function validateFanOrFin(raw: string): { valid: boolean; digits: string; kind: 'FAN' | 'FIN' | null } {
+  const digits = raw.replace(/\s+/g, '');
+  if (/^\d{16}$/.test(digits)) {
+    return { valid: true, digits, kind: 'FAN' };
+  }
+  if (/^\d{12}$/.test(digits)) {
+    return { valid: true, digits, kind: 'FIN' };
+  }
+  return { valid: false, digits, kind: null };
+}
+
+function requireConfiguredApi(): { baseUrl: URL; apiKey: string } {
+  const rawBaseUrl = process.env.FAYDA_API_BASE_URL?.trim() || '';
+  const apiKey = process.env.FAYDA_API_KEY?.trim() || '';
+  if (!rawBaseUrl || !apiKey) {
+    throw new Error(
+      'FAYDA_API_BASE_URL and FAYDA_API_KEY must be configured in Settings -> Secrets.'
+    );
+  }
+  const baseUrl = parseAndValidateUrl(rawBaseUrl);
+  return { baseUrl, apiKey };
+}
+
+export function validateEthiopianPhone(raw: string): { valid: boolean; normalized: string } {
+  const cleaned = raw.replace(/[\s()-]/g, '');
+  let local = cleaned;
+  if (local.startsWith('+251')) {
+    local = `0${local.slice(4)}`;
+  } else if (local.startsWith('251')) {
+    local = `0${local.slice(3)}`;
+  }
+  if (/^0[79]\d{8}$/.test(local)) {
+    return { valid: true, normalized: local };
+  }
+  return { valid: false, normalized: cleaned };
+}
+
+export function isForgotFanApiConfigured(): boolean {
+  const raw = process.env.FAYDA_FORGOT_API_URL?.trim() || '';
+  if (!raw) return false;
+  try {
+    parseAndValidateUrl(raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function requestForgotFanByPhone(phone: string): Promise<{
+  configured: boolean;
+  ok: boolean;
+  message: string;
+}> {
+  const rawUrl = process.env.FAYDA_FORGOT_API_URL?.trim() || '';
+  if (!rawUrl) {
+    return {
+      configured: false,
+      ok: false,
+      message: 'FAYDA_FORGOT_API_URL is not configured on the current upstream API server.',
+    };
+  }
+  const endpoint = parseAndValidateUrl(rawUrl).toString();
+  const apiKey = process.env.FAYDA_API_KEY?.trim() || '';
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+    Connection: 'keep-alive',
+  };
+  if (apiKey) {
+    headers.Authorization = `Bearer ${apiKey}`;
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ phone }),
+    signal: AbortSignal.timeout(25000),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Forgot FAN/FIN request failed'));
+  }
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  const msg =
+    extractStringField(data, ['message', 'msg', 'status', 'detail']) ||
+    `FAN/FIN recovery request sent to ${phone}.`;
+  return { configured: true, ok: true, message: msg };
+}
+
+function extractSessionId(payload: Record<string, unknown>): string | null {
+  const nested =
+    payload.data && typeof payload.data === 'object'
+      ? (payload.data as Record<string, unknown>)
+      : null;
+
+  const candidates = [
+    payload.session_id,
+    payload.sessionId,
+    payload.id,
+    nested?.session_id,
+    nested?.sessionId,
+    nested?.id,
+  ];
+
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+    if (typeof candidate === 'number' && Number.isFinite(candidate)) {
+      return String(candidate);
+    }
+  }
+  return null;
+}
+
+function extractNumberField(payload: Record<string, unknown>, keys: string[]): number | null {
+  const nested =
+    payload.data && typeof payload.data === 'object'
+      ? (payload.data as Record<string, unknown>)
+      : null;
+
+  for (const key of keys) {
+    const top = payload[key];
+    if (typeof top === 'number' && Number.isFinite(top)) {
+      return top;
+    }
+    if (typeof top === 'string' && top.trim() !== '' && Number.isFinite(Number(top))) {
+      return Number(top);
+    }
+    if (nested) {
+      const inner = nested[key];
+      if (typeof inner === 'number' && Number.isFinite(inner)) {
+        return inner;
+      }
+      if (typeof inner === 'string' && inner.trim() !== '' && Number.isFinite(Number(inner))) {
+        return Number(inner);
+      }
+    }
+  }
+  return null;
+}
+
+function extractStringField(payload: Record<string, unknown>, keys: string[]): string | null {
+  const nested =
+    payload.data && typeof payload.data === 'object'
+      ? (payload.data as Record<string, unknown>)
+      : null;
+
+  for (const key of keys) {
+    const top = payload[key];
+    if (typeof top === 'string' && top.trim().length > 0) {
+      return top.trim();
+    }
+    if (nested) {
+      const inner = nested[key];
+      if (typeof inner === 'string' && inner.trim().length > 0) {
+        return inner.trim();
+      }
+    }
+  }
+  return null;
+}
+
+function formatUpstreamErrorText(rawMsg: string): string {
+  // Strip huge URL query strings and #base64 hash payloads from upstream scraper errors
+  const cleaned = rawMsg
+    .replace(/(https?:\/\/[^\s?#]+)[?#][^\s)]*/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/could not find fan input/i.test(cleaned)) {
+    return 'Provider API could not locate the FAN input field on auth.fayda.et (the upstream API server needs maintenance or is blocked by a login/captcha page).';
+  }
+  return cleaned.length > 260 ? `${cleaned.slice(0, 260)}...` : cleaned;
+}
+
+async function parseErrorMessage(res: Response, fallbackPrefix: string): Promise<string> {
+  const raw = await res.text();
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const msg = extractStringField(parsed, ['error', 'message', 'detail', 'msg']);
+    if (msg) {
+      return `${fallbackPrefix} (${res.status}): ${formatUpstreamErrorText(msg)}`;
+    }
+  } catch {
+    // Plain text error body
+  }
+  const trimmed = formatUpstreamErrorText(raw);
+  return trimmed ? `${fallbackPrefix} (${res.status}): ${trimmed}` : `${fallbackPrefix} (${res.status})`;
+}
+
+export async function createFaydaSession(fan: string): Promise<{
+  sessionId: string;
+  maskedMobile?: string;
+  expiresInSeconds: number;
+  message?: string;
+}> {
+  const { baseUrl, apiKey } = requireConfiguredApi();
+  const endpoint = new URL('/api/v1/otp', baseUrl).toString();
+
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Connection: 'keep-alive',
+      },
+      body: JSON.stringify({ fan }),
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+      throw new Error('Fayda OTP server took too long to respond (25s timeout). Please try again.');
+    }
+    throw err;
+  }
+
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'OTP request failed'));
+  }
+
+  const data = (await res.json()) as Record<string, unknown>;
+  const sessionId = extractSessionId(data);
+  if (!sessionId) {
+    throw new Error('Upstream /api/v1/otp response did not include session_id.');
+  }
+
+  const maskedMobile = extractStringField(data, ['masked_mobile', 'maskedMobile', 'mobile', 'phone']) || undefined;
+  const rawExpires = extractNumberField(data, ['expires_in', 'expiresIn']);
+  const expiresInSeconds = rawExpires && rawExpires > 10 && rawExpires <= 3600 ? Math.round(rawExpires) : 300;
+  const message = extractStringField(data, ['message', 'msg', 'status']) || undefined;
+
+  return { sessionId, maskedMobile, expiresInSeconds, message };
+}
+
+function parseFilenameFromDisposition(header: string | null): string | null {
+  if (!header) return null;
+  const match = header.match(/filename\*?=(?:UTF-8''|")?([^";\r\n"]+)/i);
+  if (!match?.[1]) return null;
+  let decoded = match[1];
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // Keep raw token
+  }
+  const sanitized = decoded.replace(/[^a-zA-Z0-9._-]/g, '_');
+  return sanitized.endsWith('.pdf') ? sanitized : `${sanitized}.pdf`;
+}
+
+function toEfaydaSlugFilename(rawName: string): string | null {
+  const cleaned = rawName
+    .replace(/\.pdf$/i, '')
+    .replace(/^(?:e?fayda)[_\s-]+/i, '')
+    .replace(/[^a-zA-Z\s_-]/g, ' ')
+    .replace(/[_\s-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .toLowerCase();
+
+  const words = cleaned.split('_').filter((w) => w.length >= 2);
+  if (words.length < 2) return null;
+
+  const banned = new Set([
+    'fayda',
+    'efayda',
+    'national',
+    'ethiopia',
+    'ethiopian',
+    'digital',
+    'identity',
+    'card',
+    'document',
+    'print',
+    'printable',
+    'credential',
+    'unknown',
+    'resident',
+    'copy',
+    'download',
+  ]);
+  if (words.every((w) => banned.has(w))) return null;
+
+  return `efayda_${words.slice(0, 5).join('_')}.pdf`;
+}
+
+function formatReadableName(rawName: string): string {
+  return rawName
+    .replace(/\.pdf$/i, '')
+    .replace(/^(?:e?fayda)[_\s-]+/i, '')
+    .replace(/[_\s-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 5)
+    .map((w) => (w ? w[0].toUpperCase() + w.slice(1).toLowerCase() : w))
+    .join(' ');
+}
+
+function hasUsableNameInFilename(fileName: string): boolean {
+  return toEfaydaSlugFilename(fileName) !== null;
+}
+
+function decodePdfHexString(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  if (clean.length < 4 || clean.length % 2 !== 0) return '';
+  if (clean.toLowerCase().startsWith('feff') && clean.length % 4 === 0) {
+    let out = '';
+    for (let i = 4; i < clean.length; i += 4) {
+      const code = parseInt(clean.slice(i, i + 4), 16);
+      if (code >= 32 && code <= 126) out += String.fromCharCode(code);
+    }
+    return out;
+  }
+  const buf = Buffer.from(clean, 'hex');
+  return buf.toString('latin1').replace(/[^\x20-\x7E]/g, ' ');
+}
+
+interface ParsedPdfCMap {
+  map: Map<string, string>;
+  codeLen: number;
+}
+
+interface ParsedPdfObject {
+  dict: string;
+  raw: Buffer | null;
+}
+
+const PDF_NAME_BLOCKED_RE =
+  /\b(fayda|efayda|national|ethiopia|ethiopian|digital|identity|credential|full|name|date|birth|nationality|address|region|zone|subcity|sub|city|administration|woreda|kebele|phone|number|expiry|issue|sex|male|female|signature|disclaimer|ministry|program|center|serial|demographic|data|surname|middle|first|proclamation|card|printed|accessed|print|directly|system|valid|forms|legal|residents|services|providers|scan|code|below|verify|protect|themselves|fraudulent|actors|activities|oromia|amhara|tigray|somali|afar|sidama|harari|gambela|benishangul|gumuz|addis|ababa|dire|dawa|central|south|north|east|west|town|kebele|house|page|document|unknown|copy|download)\b/i;
+
+function isCleanEnglishFullName(candidate: string): boolean {
+  const trimmed = candidate.trim().replace(/\s+/g, ' ');
+  if (!/^[A-Za-z]{2,24}(?:\s+[A-Za-z]{2,24}){1,4}$/.test(trimmed)) return false;
+  if (trimmed.length < 5 || trimmed.length > 72) return false;
+  if (PDF_NAME_BLOCKED_RE.test(trimmed)) return false;
+  return true;
+}
+
+function hasEthiopicWords(text: string): boolean {
+  const words = text
+    .trim()
+    .split(/\s+/)
+    .filter((w) => /[\u1200-\u137F]{2,}/.test(w));
+  return words.length >= 2;
+}
+
+function parsePdfCMap(cmapText: string): ParsedPdfCMap {
+  const map = new Map<string, string>();
+  let codeLen = 2;
+
+  const hexToUnicode = (hex: string): string => {
+    const clean = hex.replace(/\s+/g, '');
+    let out = '';
+    for (let i = 0; i + 4 <= clean.length; i += 4) {
+      const code = parseInt(clean.slice(i, i + 4), 16);
+      if (!Number.isNaN(code)) {
+        out += String.fromCharCode(code);
+      }
+    }
+    return out;
+  };
+
+  for (const bm of cmapText.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+    for (const row of bm[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      const src = row[1].toUpperCase();
+      codeLen = Math.max(1, src.length / 2);
+      map.set(src, hexToUnicode(row[2]));
+    }
+  }
+
+  for (const bm of cmapText.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+    // Array syntax: <start> <end> [<dst1> <dst2> ...]
+    for (const row of bm[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([\s\S]*?)\]/g)) {
+      const startCode = parseInt(row[1], 16);
+      const endCode = parseInt(row[2], 16);
+      const hexLen = row[1].length;
+      codeLen = Math.max(1, hexLen / 2);
+      const targets = [...row[3].matchAll(/<([0-9A-Fa-f]+)>/g)].map((m) => m[1]);
+      for (let i = 0; i < targets.length && startCode + i <= endCode; i++) {
+        map.set((startCode + i).toString(16).toUpperCase().padStart(hexLen, '0'), hexToUnicode(targets[i]));
+      }
+    }
+    // Range syntax: <start> <end> <dstStart>
+    for (const row of bm[1].matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      const startCode = parseInt(row[1], 16);
+      const endCode = parseInt(row[2], 16);
+      let dstCode = parseInt(row[3], 16);
+      const hexLen = row[1].length;
+      codeLen = Math.max(1, hexLen / 2);
+      const limit = Math.min(endCode, startCode + 4096);
+      for (let c = startCode; c <= limit; c++, dstCode++) {
+        map.set(c.toString(16).toUpperCase().padStart(hexLen, '0'), String.fromCharCode(dstCode));
+      }
+    }
+  }
+
+  return { map, codeLen };
+}
+
+function decodeHexWithCMap(hex: string, cmap: ParsedPdfCMap | null): string {
+  const clean = hex.replace(/\s+/g, '').toUpperCase();
+  if (clean.length < 2) return '';
+  if (cmap && cmap.map.size > 0) {
+    const step = Math.max(2, Math.round(cmap.codeLen * 2));
+    let out = '';
+    for (let i = 0; i + step <= clean.length; i += step) {
+      out += cmap.map.get(clean.slice(i, i + step)) ?? '';
+    }
+    return out;
+  }
+  return decodePdfHexString(clean);
+}
+
+function inflatePdfStream(obj: ParsedPdfObject | undefined): string | null {
+  if (!obj || !obj.raw) return null;
+  if (obj.raw.length > 2_000_000) return null;
+  if (obj.dict.includes('/Subtype /Image') || obj.dict.includes('/Subtype/Image')) return null;
+  if (obj.dict.includes('/FlateDecode')) {
+    try {
+      return zlib.inflateSync(obj.raw).toString('latin1');
+    } catch {
+      return null;
+    }
+  }
+  return obj.raw.toString('latin1');
+}
+
+function parsePdfObjects(buf: Buffer, latin: string): Map<number, ParsedPdfObject> {
+  const objects = new Map<number, ParsedPdfObject>();
+  const objRe = /(\d+)\s+(\d+)\s+obj\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = objRe.exec(latin)) !== null) {
+    const objNum = Number(m[1]);
+    const start = m.index + m[0].length;
+    const endObj = latin.indexOf('endobj', start);
+    if (endObj === -1) continue;
+    const body = latin.slice(start, endObj);
+    const streamIdx = body.indexOf('stream');
+    if (streamIdx !== -1) {
+      const after = body.slice(streamIdx + 6, streamIdx + 8);
+      const sStartRel =
+        after === '\r\n'
+          ? streamIdx + 8
+          : body[streamIdx + 6] === '\n' || body[streamIdx + 6] === '\r'
+            ? streamIdx + 7
+            : -1;
+      if (sStartRel !== -1) {
+        const sEndRel = body.indexOf('endstream', sStartRel);
+        if (sEndRel !== -1) {
+          const dict = body.slice(0, streamIdx);
+          const absStart = start + sStartRel;
+          const absEnd = start + sEndRel;
+          objects.set(objNum, { dict, raw: buf.subarray(absStart, absEnd) });
+          continue;
+        }
+      }
+    }
+    objects.set(objNum, { dict: body, raw: null });
+  }
+  return objects;
+}
+
+function extractTokensFromContentStream(
+  decoded: string,
+  aliasToCMap: Map<string, ParsedPdfCMap>
+): string[] {
+  const tokens: string[] = [];
+  let currentCMap: ParsedPdfCMap | null = null;
+  const tokenRe =
+    /\/([A-Za-z0-9_.-]+)\s+[\d.]+\s+Tf|<([0-9A-Fa-f]+)>\s*Tj|\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj|\[([\s\S]*?)\]\s*TJ/g;
+  let tm: RegExpExecArray | null;
+  while ((tm = tokenRe.exec(decoded)) !== null) {
+    if (tm[1]) {
+      currentCMap = aliasToCMap.get(tm[1]) || null;
+    } else if (tm[2]) {
+      const s = decodeHexWithCMap(tm[2], currentCMap).replace(/\s+/g, ' ').trim();
+      if (s) tokens.push(s);
+    } else if (tm[3]) {
+      const s = tm[3].replace(/\\([()\\])/g, '$1').replace(/\s+/g, ' ').trim();
+      if (s) tokens.push(s);
+    } else if (tm[4]) {
+      let combined = '';
+      for (const p of tm[4].matchAll(/<([0-9A-Fa-f]+)>|\(([^()\\]*(?:\\.[^()\\]*)*)\)/g)) {
+        if (p[1]) combined += decodeHexWithCMap(p[1], currentCMap);
+        else if (p[2]) combined += p[2].replace(/\\([()\\])/g, '$1');
+      }
+      const s = combined.replace(/\s+/g, ' ').trim();
+      if (s) tokens.push(s);
+    }
+  }
+  return tokens;
+}
+
+function pickBestEfaydaNameFromTokens(tokens: string[]): string | null {
+  if (tokens.length === 0) return null;
+
+  // Priority 1: Exact eFayda layout — English full name immediately after Ethiopic full name (optionally near 16-digit FCN)
+  for (let i = 1; i < tokens.length; i++) {
+    const candidate = tokens[i];
+    if (!isCleanEnglishFullName(candidate)) continue;
+    const prev = tokens[i - 1];
+    if (hasEthiopicWords(prev)) {
+      const prev2 = i >= 2 ? tokens[i - 2] : '';
+      const words = candidate.split(/\s+/);
+      if (words.length >= 2 && (/\d{4}\s+\d{4}\s+\d{4}\s+\d{4}/.test(prev2) || words.length >= 3)) {
+        return formatReadableName(candidate);
+      }
+    }
+  }
+
+  // Priority 2: Labeled "Full Name" / "First, Middle, Surname" / "English Name"
+  for (let i = 0; i < tokens.length - 1; i++) {
+    if (/(?:full\s*name|english\s*name|first,\s*middle,\s*surname)/i.test(tokens[i])) {
+      for (let j = i + 1; j <= Math.min(i + 4, tokens.length - 1); j++) {
+        if (isCleanEnglishFullName(tokens[j])) {
+          return formatReadableName(tokens[j]);
+        }
+      }
+    }
+  }
+
+  // Priority 3: Inside a compact resident-data stream (e.g. has 16-digit FCN or Male/Female/Ethiopian), scan from END for 3-word English name
+  const hasResidentSignals = tokens.some((t) =>
+    /(?:\d{4}\s+\d{4}\s+\d{4}\s+\d{4}|^ethiopian$|^male$|^female$)/i.test(t.trim())
+  );
+  if (hasResidentSignals) {
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const candidate = tokens[i];
+      if (isCleanEnglishFullName(candidate) && candidate.split(/\s+/).length >= 3) {
+        return formatReadableName(candidate);
+      }
+    }
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      if (isCleanEnglishFullName(tokens[i])) {
+        return formatReadableName(tokens[i]);
+      }
+    }
+  }
+
+  return null;
+}
+
+function pickEnglishNameFromText(text: string): string | null {
+  const normalized = text.replace(/\s+/g, ' ');
+  const labeled = normalized.match(
+    /(?:full\s*name|english\s*name|first,\s*middle,\s*surname)\s*[:\-/]?\s*([A-Za-z]{2,24}(?:\s+[A-Za-z]{2,24}){1,3})/i
+  );
+  if (labeled?.[1] && isCleanEnglishFullName(labeled[1])) {
+    return formatReadableName(labeled[1]);
+  }
+
+  const threeWord = normalized.match(/\b([A-Z][A-Za-z]{2,22}\s+[A-Z][A-Za-z]{2,22}\s+[A-Z][A-Za-z]{2,22})\b/g);
+  if (threeWord) {
+    for (const candidate of threeWord) {
+      if (isCleanEnglishFullName(candidate)) {
+        return formatReadableName(candidate);
+      }
+    }
+  }
+  return null;
+}
+
+function extractNameFromPdfBytes(buf: Buffer): string | null {
+  const latin = buf.toString('latin1');
+
+  // 1. Parse all PDF objects and build Font -> /ToUnicode CMap tables (essential for Identity-H / eFayda PDFs!)
+  const objects = parsePdfObjects(buf, latin);
+  const fontCMaps = new Map<number, ParsedPdfCMap>();
+  for (const [objNum, obj] of objects) {
+    const tu = obj.dict.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
+    if (!tu) continue;
+    const cmapText = inflatePdfStream(objects.get(Number(tu[1])));
+    if (cmapText && (cmapText.includes('beginbfchar') || cmapText.includes('beginbfrange'))) {
+      fontCMaps.set(objNum, parsePdfCMap(cmapText));
+    }
+  }
+
+  // Build global font alias map (/Alias -> CMap)
+  const globalAliasToCMap = new Map<string, ParsedPdfCMap>();
+  for (const [, obj] of objects) {
+    const fontDict = obj.dict.match(/\/Font\s*<<([\s\S]*?)>>/);
+    if (!fontDict) continue;
+    for (const fm of fontDict[1].matchAll(/\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g)) {
+      const cmap = fontCMaps.get(Number(fm[2]));
+      if (cmap) {
+        globalAliasToCMap.set(fm[1], cmap);
+      }
+    }
+  }
+
+  // 2. Decode ALL non-image text streams with /ToUnicode CMaps and apply exact eFayda priority picker
+  const allTokenLists: string[][] = [];
+  for (const [, obj] of objects) {
+    const decoded = inflatePdfStream(obj);
+    if (!decoded) continue;
+    if (!decoded.includes('Tj') && !decoded.includes('TJ')) continue;
+    if (!decoded.includes('BT') && !decoded.includes('Tf')) continue;
+
+    // Prefer object-local font aliases if declared on the Form XObject/Page stream itself
+    let localAliasToCMap = globalAliasToCMap;
+    const localFontDict = obj.dict.match(/\/Font\s*<<([\s\S]*?)>>/);
+    if (localFontDict) {
+      localAliasToCMap = new Map(globalAliasToCMap);
+      for (const fm of localFontDict[1].matchAll(/\/([A-Za-z0-9_.-]+)\s+(\d+)\s+\d+\s+R/g)) {
+        const cmap = fontCMaps.get(Number(fm[2]));
+        if (cmap) localAliasToCMap.set(fm[1], cmap);
+      }
+    }
+
+    const tokens = extractTokensFromContentStream(decoded, localAliasToCMap);
+    if (tokens.length > 0) {
+      allTokenLists.push(tokens);
+      const best = pickBestEfaydaNameFromTokens(tokens);
+      if (best && toEfaydaSlugFilename(best)) {
+        return best;
+      }
+    }
+  }
+
+  // 3. Cross-stream combined fallback (in case label & name live in separate overlay streams)
+  if (allTokenLists.length > 0) {
+    const combined = allTokenLists.flat();
+    const crossBest = pickBestEfaydaNameFromTokens(combined);
+    if (crossBest && toEfaydaSlugFilename(crossBest)) {
+      return crossBest;
+    }
+  }
+
+  // 4. Check PDF Info dictionary metadata (/Title, /Subject, /Author)
+  for (const key of ['Title', 'Subject', 'Author']) {
+    const match = latin.match(new RegExp(`\\/${key}\\s*\\(([^()]{3,100})\\)`));
+    if (match?.[1]) {
+      const candidate = match[1].replace(/\\[()\\]/g, '').trim();
+      if (isCleanEnglishFullName(candidate) && toEfaydaSlugFilename(candidate)) {
+        return formatReadableName(candidate);
+      }
+    }
+  }
+
+  // 5. Broad text fallback across decoded streams
+  for (const tokens of allTokenLists) {
+    const picked = pickEnglishNameFromText(tokens.join(' '));
+    if (picked && toEfaydaSlugFilename(picked)) {
+      return picked;
+    }
+  }
+
+  return null;
+}
+
+function looksLikePdf(buf: Buffer): boolean {
+  return buf.length > 4 && buf.subarray(0, 4).toString('ascii') === '%PDF';
+}
+
+export async function verifyFaydaSessionAndDownloadPdf(
+  recordId: string,
+  sessionId: string,
+  otp: string,
+  fan: string
+): Promise<{
+  buffer: Buffer;
+  fileName: string;
+  fullName: string;
+}> {
+  const { baseUrl, apiKey } = requireConfiguredApi();
+  const endpoint = new URL('/api/v1/pdf', baseUrl).toString();
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/pdf, application/json, */*',
+      Connection: 'keep-alive',
+    },
+    body: JSON.stringify({ session_id: sessionId, otp }),
+    signal: AbortSignal.timeout(45000),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'PDF download failed'));
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const dispositionName = parseFilenameFromDisposition(res.headers.get('content-disposition'));
+  const headerName =
+    res.headers.get('x-full-name') ||
+    res.headers.get('x-resident-name') ||
+    res.headers.get('x-name') ||
+    '';
+
+  let pdfBuffer: Buffer | null = null;
+  let extractedName: string | null = headerName.trim() || null;
+  let fileName = dispositionName || `efayda_${fan}.pdf`;
+  let fullName = extractedName ? formatReadableName(extractedName) : `Fayda ID (${fan.slice(-4)})`;
+
+  if (contentType.includes('application/pdf') || contentType.includes('application/octet-stream')) {
+    const rawBuf = Buffer.from(await res.arrayBuffer());
+    if (!looksLikePdf(rawBuf) && !contentType.includes('application/pdf')) {
+      throw new Error('Upstream endpoint returned binary data that is not a valid PDF.');
+    }
+    pdfBuffer = rawBuf;
+  } else {
+    const rawBytes = Buffer.from(await res.arrayBuffer());
+    if (looksLikePdf(rawBytes)) {
+      pdfBuffer = rawBytes;
+    } else {
+      let json: Record<string, unknown>;
+      try {
+        json = JSON.parse(rawBytes.toString('utf-8')) as Record<string, unknown>;
+      } catch {
+        throw new Error('Upstream /api/v1/pdf response was neither a PDF nor valid JSON.');
+      }
+
+      const returnedName = extractStringField(json, [
+        'fullName',
+        'full_name',
+        'name',
+        'name_en',
+        'englishName',
+        'english_name',
+        'resident_name',
+      ]);
+      if (returnedName) {
+        extractedName = returnedName;
+        fullName = formatReadableName(returnedName);
+      }
+      const returnedFileName = extractStringField(json, ['fileName', 'file_name', 'filename']);
+      if (returnedFileName) {
+        const clean = returnedFileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+        fileName = clean.endsWith('.pdf') ? clean : `${clean}.pdf`;
+      }
+
+      const base64Candidate = extractStringField(json, [
+        'pdf',
+        'pdfBase64',
+        'pdf_base64',
+        'base64',
+        'file',
+        'document',
+        'content',
+      ]);
+
+      if (base64Candidate) {
+        const stripped = base64Candidate.replace(/^data:application\/pdf;base64,/i, '').trim();
+        const decoded = Buffer.from(stripped, 'base64');
+        if (!looksLikePdf(decoded)) {
+          throw new Error('Decoded base64 payload from upstream API is not a valid PDF.');
+        }
+        pdfBuffer = decoded;
+      } else {
+        const pdfUrlCandidate = extractStringField(json, [
+          'url',
+          'pdfUrl',
+          'pdf_url',
+          'downloadUrl',
+          'download_url',
+        ]);
+        if (!pdfUrlCandidate) {
+          throw new Error('Upstream /api/v1/pdf JSON did not contain PDF bytes, base64 data, or a PDF URL.');
+        }
+        const resolvedUrl = new URL(pdfUrlCandidate, baseUrl);
+        if (resolvedUrl.protocol !== 'https:' && resolvedUrl.protocol !== 'http:') {
+          throw new Error('Invalid PDF download URL scheme returned by upstream API.');
+        }
+        if (isBlockedHost(resolvedUrl.hostname)) {
+          throw new Error('Upstream PDF download URL points to a blocked local/private host.');
+        }
+        const dlHeaders: Record<string, string> = { Accept: 'application/pdf, */*' };
+        if (resolvedUrl.origin === baseUrl.origin) {
+          dlHeaders.Authorization = `Bearer ${apiKey}`;
+        }
+        const dlRes = await fetch(resolvedUrl.toString(), {
+          headers: dlHeaders,
+          signal: AbortSignal.timeout(45000),
+        });
+        if (!dlRes.ok) {
+          throw new Error(`Failed to download PDF from upstream URL (${dlRes.status}).`);
+        }
+        const downloaded = Buffer.from(await dlRes.arrayBuffer());
+        if (!looksLikePdf(downloaded)) {
+          throw new Error('Downloaded file from upstream PDF URL is not a valid PDF.');
+        }
+        pdfBuffer = downloaded;
+      }
+    }
+  }
+
+  if (!pdfBuffer || pdfBuffer.length === 0) {
+    throw new Error('Empty PDF returned from Fayda API.');
+  }
+
+  // Ensure filename matches efayda_<full_name>.pdf whenever the resident's name is available
+  let resolvedSlug: string | null = null;
+  if (extractedName) {
+    const slug = toEfaydaSlugFilename(extractedName);
+    if (slug) {
+      resolvedSlug = slug;
+      fullName = formatReadableName(extractedName);
+    }
+  }
+  if (!resolvedSlug && hasUsableNameInFilename(fileName)) {
+    const slug = toEfaydaSlugFilename(fileName);
+    if (slug) {
+      resolvedSlug = slug;
+      fullName = formatReadableName(slug);
+    }
+  }
+  if (!resolvedSlug) {
+    const pdfName = extractNameFromPdfBytes(pdfBuffer);
+    if (pdfName) {
+      const slug = toEfaydaSlugFilename(pdfName);
+      if (slug) {
+        resolvedSlug = slug;
+        fullName = pdfName;
+      }
+    }
+  }
+  if (resolvedSlug) {
+    fileName = resolvedSlug;
+  }
+
+  const safeId = recordId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const filePath = path.resolve(PDF_DIR, `${safeId}.pdf`);
+  if (!filePath.startsWith(PDF_DIR + path.sep)) {
+    throw new Error('Invalid PDF storage path.');
+  }
+  void fs.promises.writeFile(filePath, pdfBuffer).catch(() => {
+    // Non-fatal archive write failure; caller still receives in-memory PDF buffer
+  });
+
+  return {
+    buffer: pdfBuffer,
+    fileName,
+    fullName,
+  };
+}
+
+export async function fetchFaydaApiBalance(): Promise<{
+  summary: string;
+  data: Record<string, unknown>;
+}> {
+  const { baseUrl, apiKey } = requireConfiguredApi();
+  const endpoint = new URL('/api/v1/balance', baseUrl).toString();
+
+  const res = await fetch(endpoint, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      Accept: 'application/json',
+    },
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Balance check failed'));
+  }
+
+  const raw = await res.text();
+  let data: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    data = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : { value: parsed };
+  } catch {
+    return {
+      summary: raw.trim().slice(0, 120) || 'Balance retrieved',
+      data: { raw: raw.trim().slice(0, 500) },
+    };
+  }
+
+  const numericBalance = extractNumberField(data, ['balance', 'credits', 'remaining', 'amount', 'wallet']);
+  const currency = extractStringField(data, ['currency', 'unit']);
+  const summary =
+    numericBalance !== null
+      ? `${numericBalance}${currency ? ` ${currency}` : ''}`
+      : JSON.stringify(data).slice(0, 120);
+
+  return { summary, data };
+}
