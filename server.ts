@@ -8,7 +8,10 @@ import { createServer as createViteServer } from 'vite';
 import { fetchFaydaApiBalance, getFaydaConfigStatus } from './server/faydaAdapter.ts';
 import {
   PDF_DIR,
+  appendCreditLog,
   createPointRequest,
+  formatAddisDayLabel,
+  formatAddisMonthLabel,
   getOrCreateUser,
   hashSecret,
   isAdminChatId,
@@ -17,6 +20,8 @@ import {
   registerUserByAdmin,
   removeUserByAdmin,
   saveStore,
+  toAddisDateKey,
+  toAddisMonthKey,
   verifySecret,
 } from './server/store.ts';
 import {
@@ -431,14 +436,111 @@ async function createApp(): Promise<void> {
   // Admin-protected management endpoints
   app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     const store = loadStore();
+    const todayDateKey = toAddisDateKey();
+    const currentMonthKey = toAddisMonthKey();
+    const weekAgo = new Date(Date.now() - 6 * 24 * 60 * 60 * 1000);
+    const weekStartDateKey = toAddisDateKey(weekAgo);
+
+    const todayByChat = new Map<string, number>();
+    const weekByChat = new Map<string, number>();
+    const monthByChat = new Map<string, number>();
+    const dayMap = new Map<string, { total: number; byUser: Map<string, number> }>();
+    const monthMap = new Map<string, { total: number; byUser: Map<string, number> }>();
+
+    let pdfsToday = 0;
+    let pdfsWeek = 0;
+    let pdfsMonth = 0;
+
+    for (const rec of store.pdfRecords) {
+      const dateKey = toAddisDateKey(rec.createdAt);
+      const monthKey = toAddisMonthKey(rec.createdAt);
+      if (!dateKey || !monthKey) continue;
+
+      if (dateKey === todayDateKey) {
+        pdfsToday += 1;
+        todayByChat.set(rec.chatId, (todayByChat.get(rec.chatId) || 0) + 1);
+      }
+      if (dateKey >= weekStartDateKey && dateKey <= todayDateKey) {
+        pdfsWeek += 1;
+        weekByChat.set(rec.chatId, (weekByChat.get(rec.chatId) || 0) + 1);
+      }
+      if (monthKey === currentMonthKey) {
+        pdfsMonth += 1;
+        monthByChat.set(rec.chatId, (monthByChat.get(rec.chatId) || 0) + 1);
+      }
+
+      let dayBucket = dayMap.get(dateKey);
+      if (!dayBucket) {
+        dayBucket = { total: 0, byUser: new Map() };
+        dayMap.set(dateKey, dayBucket);
+      }
+      dayBucket.total += 1;
+      dayBucket.byUser.set(rec.chatId, (dayBucket.byUser.get(rec.chatId) || 0) + 1);
+
+      let monthBucket = monthMap.get(monthKey);
+      if (!monthBucket) {
+        monthBucket = { total: 0, byUser: new Map() };
+        monthMap.set(monthKey, monthBucket);
+      }
+      monthBucket.total += 1;
+      monthBucket.byUser.set(rec.chatId, (monthBucket.byUser.get(rec.chatId) || 0) + 1);
+    }
+
+    if (!dayMap.has(todayDateKey)) {
+      dayMap.set(todayDateKey, { total: 0, byUser: new Map() });
+    }
+    if (!monthMap.has(currentMonthKey)) {
+      monthMap.set(currentMonthKey, { total: 0, byUser: new Map() });
+    }
+
+    const toUserCounts = (byUser: Map<string, number>) =>
+      Array.from(byUser.entries())
+        .map(([chatId, count]) => {
+          const u = store.users[chatId];
+          const isAdm = isAdminChatId(chatId);
+          return {
+            chatId,
+            displayName: u?.displayName || `User ${chatId}`,
+            username: u?.username || `user_${chatId}`,
+            count,
+            remainingPoints: u?.points ?? 0,
+            remainingBirr: u?.balanceEtb ?? 0,
+            isAdmin: isAdm,
+          };
+        })
+        .sort((a, b) => b.count - a.count || a.displayName.localeCompare(b.displayName));
+
+    const dailySummaries = Array.from(dayMap.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, 90)
+      .map(([dateKey, bucket]) => ({
+        dateKey,
+        label: formatAddisDayLabel(dateKey),
+        totalPdfs: bucket.total,
+        users: toUserCounts(bucket.byUser),
+      }));
+
+    const monthlySummaries = Array.from(monthMap.entries())
+      .sort((a, b) => b[0].localeCompare(a[0]))
+      .slice(0, 24)
+      .map(([monthKey, bucket]) => ({
+        monthKey,
+        label: formatAddisMonthLabel(monthKey),
+        totalPdfs: bucket.total,
+        users: toUserCounts(bucket.byUser),
+      }));
+
     const users = Object.values(store.users)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
       .map((u) => ({
         ...u,
         isAdmin: isAdminChatId(u.chatId),
+        todayPdfs: todayByChat.get(u.chatId) || 0,
+        weeklyPdfs: weekByChat.get(u.chatId) || 0,
+        monthlyPdfs: monthByChat.get(u.chatId) || 0,
       }));
     const telegramUsers = users.filter((u) => u.chatId !== 'web-console');
-    const pdfs = store.pdfRecords.slice(0, 50);
+    const pdfs = store.pdfRecords.slice(0, 200);
     const pointRequests = store.pointRequests.slice(0, 100);
     const stats = {
       totalUsers: telegramUsers.length,
@@ -449,6 +551,11 @@ async function createApp(): Promise<void> {
       totalPointsInCirculation: telegramUsers.reduce((sum, u) => sum + (u.isAdmin ? 0 : u.points), 0),
       totalPdfsDelivered: store.pdfRecords.length,
       totalDownloadsUsed: users.reduce((sum, u) => sum + u.downloadsUsed, 0),
+      pdfsToday,
+      pdfsWeek,
+      pdfsMonth,
+      todayDateKey,
+      currentMonthKey,
     };
     res.json({
       users,
@@ -456,6 +563,8 @@ async function createApp(): Promise<void> {
       pointRequests,
       settings: store.settings,
       stats,
+      dailySummaries,
+      monthlySummaries,
     });
   });
 
@@ -575,6 +684,9 @@ async function createApp(): Promise<void> {
 
     user.balanceEtb = user.points * user.pdfPriceEtb;
     user.updatedAt = new Date().toISOString();
+    if (addedAmount !== 0) {
+      appendCreditLog(store, chatId, addedAmount, addedAmount > 0 ? 'topup' : 'adjustment');
+    }
     saveStore(store);
 
     const notifyUser = Boolean(req.body?.notifyUser);
@@ -630,6 +742,7 @@ async function createApp(): Promise<void> {
       user.points += addPoints;
       user.balanceEtb = user.points * user.pdfPriceEtb;
       user.updatedAt = new Date().toISOString();
+      appendCreditLog(store, request.chatId, addPoints, 'topup');
 
       request.status = 'approved';
       request.pointsAdded = addPoints;

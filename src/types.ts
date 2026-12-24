@@ -37,6 +37,10 @@ export interface BotUser {
   lastFan: string | null;
   verifiedFans: string[];
   isAdmin?: boolean;
+  createdAt?: string;
+  todayPdfs?: number;
+  weeklyPdfs?: number;
+  monthlyPdfs?: number;
   updatedAt: string;
 }
 
@@ -65,6 +69,35 @@ export interface AdminStats {
   totalPointsInCirculation: number;
   totalPdfsDelivered: number;
   totalDownloadsUsed: number;
+  pdfsToday: number;
+  pdfsWeek: number;
+  pdfsMonth: number;
+  todayDateKey: string;
+  currentMonthKey: string;
+}
+
+export interface DailyUserCount {
+  chatId: string;
+  displayName: string;
+  username: string;
+  count: number;
+  remainingPoints: number;
+  remainingBirr: number;
+  isAdmin: boolean;
+}
+
+export interface ActivityDaySummary {
+  dateKey: string;
+  label: string;
+  totalPdfs: number;
+  users: DailyUserCount[];
+}
+
+export interface ActivityMonthSummary {
+  monthKey: string;
+  label: string;
+  totalPdfs: number;
+  users: DailyUserCount[];
 }
 
 export interface AdminOverviewResponse {
@@ -73,6 +106,8 @@ export interface AdminOverviewResponse {
   pointRequests: PointRequest[];
   settings: StoreSettings;
   stats: AdminStats;
+  dailySummaries: ActivityDaySummary[];
+  monthlySummaries: ActivityMonthSummary[];
 }
 
 export interface PdfRecord {

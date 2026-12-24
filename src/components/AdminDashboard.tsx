@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  Calendar,
   Check,
   Lock,
   Megaphone,
@@ -12,13 +13,24 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { AdminStats, BotUser, PointRequest, StoreSettings } from '../types';
+import type {
+  ActivityDaySummary,
+  ActivityMonthSummary,
+  AdminStats,
+  BotUser,
+  PdfRecord,
+  PointRequest,
+  StoreSettings,
+} from '../types';
 
 interface AdminDashboardProps {
   users: BotUser[];
+  pdfs: PdfRecord[];
   pointRequests: PointRequest[];
   settings: StoreSettings | null;
   stats: AdminStats | null;
+  dailySummaries: ActivityDaySummary[];
+  monthlySummaries: ActivityMonthSummary[];
   loading: boolean;
   adminAuthenticated: boolean;
   claimRequired: boolean;
@@ -48,6 +60,35 @@ interface AdminDashboardProps {
 }
 
 type UserFilter = 'all' | 'zero' | 'active' | 'requested';
+type ReportTab = 'daily' | 'weekly' | 'monthly';
+
+const ADDIS_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Addis_Ababa',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const ADDIS_TIME_FMT = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Africa/Addis_Ababa',
+  day: '2-digit',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+function toAddisDateKeyClient(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return ADDIS_DATE_FMT.format(d);
+}
+
+function formatAddisTimeClient(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  return ADDIS_TIME_FMT.format(d);
+}
 
 function formatRelativeTime(iso: string): string {
   const date = new Date(iso);
@@ -62,9 +103,12 @@ function formatRelativeTime(iso: string): string {
 
 export default function AdminDashboard({
   users,
+  pdfs,
   pointRequests,
   settings,
   stats,
+  dailySummaries,
+  monthlySummaries,
   loading,
   adminAuthenticated,
   claimRequired,
@@ -79,6 +123,9 @@ export default function AdminDashboard({
 }: AdminDashboardProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<UserFilter>('all');
+  const [reportTab, setReportTab] = useState<ReportTab>('daily');
+  const [selectedDateKey, setSelectedDateKey] = useState('');
+  const [selectedMonthKey, setSelectedMonthKey] = useState('');
   const [notifyOnAdd, setNotifyOnAdd] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -101,6 +148,18 @@ export default function AdminDashboard({
       setContactInput(settings.adminContact);
     }
   }, [settings]);
+
+  useEffect(() => {
+    if (dailySummaries.length > 0 && !dailySummaries.some((d) => d.dateKey === selectedDateKey)) {
+      setSelectedDateKey(stats?.todayDateKey || dailySummaries[0].dateKey);
+    }
+  }, [dailySummaries, selectedDateKey, stats?.todayDateKey]);
+
+  useEffect(() => {
+    if (monthlySummaries.length > 0 && !monthlySummaries.some((m) => m.monthKey === selectedMonthKey)) {
+      setSelectedMonthKey(stats?.currentMonthKey || monthlySummaries[0].monthKey);
+    }
+  }, [monthlySummaries, selectedMonthKey, stats?.currentMonthKey]);
 
   if (!adminAuthenticated) {
     return (
@@ -411,14 +470,16 @@ export default function AdminDashboard({
         </button>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">PDFs Delivered</p>
-          <p className="text-3xl font-semibold text-slate-900 tabular-nums mt-2">
-            {stats?.totalPdfsDelivered ?? 0}
+          <p className="text-xs font-medium text-slate-500">Today&apos;s PDFs</p>
+          <p className="text-3xl font-semibold text-teal-700 tabular-nums mt-2">
+            {stats?.pdfsToday ?? 0}
           </p>
           <p className="text-xs text-slate-500 tabular-nums mt-1.5">
-            {stats?.totalPointsInCirculation ?? 0} left
+            7d: {stats?.pdfsWeek ?? 0}
             <span className="mx-1.5" aria-hidden="true">·</span>
-            {users.reduce((sum, u) => sum + (u.verifiedFans?.length ?? 0), 0)} pts used
+            Mo: {stats?.pdfsMonth ?? 0}
+            <span className="mx-1.5" aria-hidden="true">·</span>
+            All: {stats?.totalPdfsDelivered ?? 0}
           </p>
         </div>
       </div>
@@ -442,6 +503,374 @@ export default function AdminDashboard({
           </button>
         </div>
       )}
+
+      {/* Daily, Weekly & Monthly PDF Activity Report */}
+      {(() => {
+        const activeDay =
+          dailySummaries.find((d) => d.dateKey === selectedDateKey) || dailySummaries[0] || null;
+        const activeMonth =
+          monthlySummaries.find((m) => m.monthKey === selectedMonthKey) || monthlySummaries[0] || null;
+        const weekStartKey = toAddisDateKeyClient(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString());
+        const weekDays = dailySummaries.filter(
+          (d) => (!weekStartKey || d.dateKey >= weekStartKey) && (!stats?.todayDateKey || d.dateKey <= stats.todayDateKey)
+        );
+        const weekUserMap = new Map<
+          string,
+          { chatId: string; displayName: string; username: string; count: number; remainingPoints: number; remainingBirr: number; isAdmin: boolean }
+        >();
+        for (const day of weekDays) {
+          for (const u of day.users) {
+            const existing = weekUserMap.get(u.chatId);
+            if (existing) {
+              existing.count += u.count;
+            } else {
+              weekUserMap.set(u.chatId, { ...u });
+            }
+          }
+        }
+        const weekUsers = Array.from(weekUserMap.values()).sort(
+          (a, b) => b.count - a.count || a.displayName.localeCompare(b.displayName)
+        );
+        const monthDays = activeMonth
+          ? dailySummaries.filter((d) => d.dateKey.startsWith(activeMonth.monthKey))
+          : [];
+        const dayPdfs = activeDay
+          ? pdfs.filter((p) => toAddisDateKeyClient(p.createdAt) === activeDay.dateKey)
+          : [];
+        const userById = new Map(users.map((u) => [u.chatId, u]));
+
+        return (
+          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-teal-700" />
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Daily, Weekly &amp; Monthly PDF Activity
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                  Check total PDFs per period, downloads per user, and each user&apos;s remaining balance (Ethiopia GMT+3).
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                  {[
+                    { key: 'daily' as ReportTab, label: `Daily (${stats?.pdfsToday ?? 0})` },
+                    { key: 'weekly' as ReportTab, label: `Weekly (${stats?.pdfsWeek ?? 0})` },
+                    { key: 'monthly' as ReportTab, label: `Monthly (${stats?.pdfsMonth ?? 0})` },
+                  ].map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setReportTab(tab.key)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
+                        reportTab === tab.key
+                          ? 'bg-white text-slate-900 shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {reportTab === 'daily' && dailySummaries.length > 0 && (
+                  <select
+                    value={activeDay?.dateKey || ''}
+                    onChange={(e) => setSelectedDateKey(e.target.value)}
+                    aria-label="Select day"
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    {dailySummaries.map((d) => (
+                      <option key={d.dateKey} value={d.dateKey}>
+                        {d.dateKey === stats?.todayDateKey ? `${d.label} (Today)` : d.label} — {d.totalPdfs} PDFs
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                {reportTab === 'monthly' && monthlySummaries.length > 0 && (
+                  <select
+                    value={activeMonth?.monthKey || ''}
+                    onChange={(e) => setSelectedMonthKey(e.target.value)}
+                    aria-label="Select month"
+                    className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  >
+                    {monthlySummaries.map((m) => (
+                      <option key={m.monthKey} value={m.monthKey}>
+                        {m.label} — {m.totalPdfs} PDFs
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
+            {reportTab === 'daily' && (
+              <div className="p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+                  <div>
+                    <p className="text-xs text-slate-500">Selected Date</p>
+                    <p className="text-sm font-semibold text-slate-900">
+                      {activeDay?.label || 'Today'}
+                      {activeDay?.dateKey === stats?.todayDateKey ? ' (Today)' : ''}
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500">Total PDFs on This Day</p>
+                    <p className="text-2xl font-bold text-teal-700 tabular-nums">
+                      {activeDay?.totalPdfs ?? 0}
+                    </p>
+                  </div>
+                </div>
+
+                {!activeDay || activeDay.users.length === 0 ? (
+                  <p className="text-sm text-slate-500 text-center py-4">
+                    No PDFs downloaded on {activeDay?.label || 'this day'}.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                            <th className="py-2.5 px-3.5">User</th>
+                            <th className="py-2.5 px-3.5 text-right">PDFs on Day</th>
+                            <th className="py-2.5 px-3.5 text-right">Total PDFs</th>
+                            <th className="py-2.5 px-3.5 text-right">Remaining Balance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-sm">
+                          {activeDay.users.map((u) => {
+                            const fullUser = userById.get(u.chatId);
+                            return (
+                              <tr key={u.chatId} className="hover:bg-slate-50">
+                                <td className="py-2.5 px-3.5">
+                                  <p className="font-medium text-slate-900">{u.displayName}</p>
+                                  <p className="text-xs text-slate-500 font-mono">
+                                    @{u.username} · {u.chatId}
+                                  </p>
+                                </td>
+                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold text-teal-700">
+                                  {u.count}
+                                </td>
+                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-slate-600">
+                                  {fullUser?.downloadsUsed ?? u.count}
+                                </td>
+                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                                  {u.isAdmin ? (
+                                    <span className="text-teal-700 font-semibold">Unlimited</span>
+                                  ) : (
+                                    <span className={u.remainingPoints <= 0 ? 'text-red-700 font-semibold' : 'text-slate-900 font-semibold'}>
+                                      {u.remainingPoints} pts ({u.remainingBirr} ETB)
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="lg:col-span-5 border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+                        Downloads Log ({dayPdfs.length})
+                      </div>
+                      <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                        {dayPdfs.map((rec) => {
+                          const who = userById.get(rec.chatId)?.displayName || rec.chatId;
+                          return (
+                            <div key={rec.id} className="px-3.5 py-2.5 text-xs flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <p className="font-medium text-slate-900 truncate">{rec.fullName}</p>
+                                <p className="text-slate-500 truncate">
+                                  {who} · {rec.fanMasked}
+                                </p>
+                              </div>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <p className="font-mono text-slate-700">{formatAddisTimeClient(rec.createdAt)}</p>
+                                <p className="text-slate-500">
+                                  {rec.pointsDeducted > 0 ? '-1 pt' : 'Free'}
+                                </p>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {reportTab === 'weekly' && (
+              <div className="p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+                  <div>
+                    <p className="text-xs text-slate-500">Period</p>
+                    <p className="text-sm font-semibold text-slate-900">Last 7 Days (Ethiopia GMT+3)</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500">Total Weekly PDFs</p>
+                    <p className="text-2xl font-bold text-teal-700 tabular-nums">{stats?.pdfsWeek ?? 0}</p>
+                  </div>
+                </div>
+
+                {weekDays.filter((d) => d.totalPdfs > 0).length === 0 ? (
+                  <p className="text-sm text-slate-500 text-center py-4">No PDFs downloaded in the last 7 days.</p>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <div className="lg:col-span-5 border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+                        Day-by-Day Totals
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {weekDays.map((day) => (
+                          <div key={day.dateKey} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">
+                                {day.label}
+                                {day.dateKey === stats?.todayDateKey ? ' (Today)' : ''}
+                              </p>
+                              <p className="text-slate-500 truncate">
+                                {day.users.length > 0
+                                  ? day.users.map((u) => `${u.displayName} (${u.count})`).join(', ')
+                                  : 'No downloads'}
+                              </p>
+                            </div>
+                            <span className="font-mono tabular-nums font-semibold text-teal-700 shrink-0">
+                              {day.totalPdfs} PDF{day.totalPdfs === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                            <th className="py-2.5 px-3.5">User</th>
+                            <th className="py-2.5 px-3.5 text-right">7-Day PDFs</th>
+                            <th className="py-2.5 px-3.5 text-right">Remaining Balance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-sm">
+                          {weekUsers.map((u) => (
+                            <tr key={u.chatId} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3.5">
+                                <p className="font-medium text-slate-900">{u.displayName}</p>
+                                <p className="text-xs text-slate-500 font-mono">@{u.username} · {u.chatId}</p>
+                              </td>
+                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold text-teal-700">
+                                {u.count}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                                {u.isAdmin ? (
+                                  <span className="text-teal-700 font-semibold">Unlimited</span>
+                                ) : (
+                                  <span className={u.remainingPoints <= 0 ? 'text-red-700 font-semibold' : 'text-slate-900 font-semibold'}>
+                                    {u.remainingPoints} pts ({u.remainingBirr} ETB)
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {reportTab === 'monthly' && (
+              <div className="p-5 space-y-5">
+                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
+                  <div>
+                    <p className="text-xs text-slate-500">Selected Month</p>
+                    <p className="text-sm font-semibold text-slate-900">{activeMonth?.label || 'This Month'}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-500">Total Monthly PDFs</p>
+                    <p className="text-2xl font-bold text-teal-700 tabular-nums">
+                      {activeMonth?.totalPdfs ?? 0}
+                    </p>
+                  </div>
+                </div>
+
+                {!activeMonth || activeMonth.users.length === 0 ? (
+                  <p className="text-sm text-slate-500 text-center py-4">
+                    No PDFs downloaded in {activeMonth?.label || 'this month'}.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                    <div className="lg:col-span-5 border border-slate-200 rounded-lg overflow-hidden">
+                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
+                        Daily Breakdown in {activeMonth.label}
+                      </div>
+                      <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                        {monthDays.map((day) => (
+                          <div key={day.dateKey} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900">{day.label}</p>
+                              <p className="text-slate-500 truncate">
+                                {day.users.length > 0
+                                  ? day.users.map((u) => `${u.displayName} (${u.count})`).join(', ')
+                                  : 'No downloads'}
+                              </p>
+                            </div>
+                            <span className="font-mono tabular-nums font-semibold text-teal-700 shrink-0">
+                              {day.totalPdfs} PDF{day.totalPdfs === 1 ? '' : 's'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
+                            <th className="py-2.5 px-3.5">User</th>
+                            <th className="py-2.5 px-3.5 text-right">Month PDFs</th>
+                            <th className="py-2.5 px-3.5 text-right">Remaining Balance</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 text-sm">
+                          {activeMonth.users.map((u) => (
+                            <tr key={u.chatId} className="hover:bg-slate-50">
+                              <td className="py-2.5 px-3.5">
+                                <p className="font-medium text-slate-900">{u.displayName}</p>
+                                <p className="text-xs text-slate-500 font-mono">@{u.username} · {u.chatId}</p>
+                              </td>
+                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold text-teal-700">
+                                {u.count}
+                              </td>
+                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
+                                {u.isAdmin ? (
+                                  <span className="text-teal-700 font-semibold">Unlimited</span>
+                                ) : (
+                                  <span className={u.remainingPoints <= 0 ? 'text-red-700 font-semibold' : 'text-slate-900 font-semibold'}>
+                                    {u.remainingPoints} pts ({u.remainingBirr} ETB)
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* Pending Point Top-Up Requests */}
       {pendingRequests.length > 0 && (
@@ -740,7 +1169,7 @@ export default function AdminDashboard({
                   <th className="py-3 px-4">User</th>
                   <th className="py-3 px-4">State</th>
                   <th className="py-3 px-4 text-right">Points Used</th>
-                  <th className="py-3 px-4 text-right">PDFs</th>
+                  <th className="py-3 px-4 text-right">PDFs (Today / Total)</th>
                   <th className="py-3 px-4 text-right">Points Left</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -780,6 +1209,10 @@ export default function AdminDashboard({
                         {user.verifiedFans?.length ?? 0}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-500">
+                        <span className={(user.todayPdfs ?? 0) > 0 ? 'font-semibold text-teal-700' : ''}>
+                          {user.todayPdfs ?? 0}
+                        </span>
+                        {' / '}
                         {user.downloadsUsed}
                       </td>
                       <td
@@ -791,7 +1224,14 @@ export default function AdminDashboard({
                               : 'text-slate-900'
                         }`}
                       >
-                        {user.isAdmin ? 'Unlimited' : user.points}
+                        {user.isAdmin ? (
+                          'Unlimited'
+                        ) : (
+                          <div>
+                            <span>{user.points} pts</span>
+                            <p className="text-[11px] font-normal text-slate-500">{user.balanceEtb} ETB</p>
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right">
                         {isEditingCustom ? (

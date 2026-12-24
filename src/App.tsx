@@ -12,6 +12,8 @@ import BotSimulator from './components/BotSimulator';
 import IntegrationSetup from './components/IntegrationSetup';
 import PdfArchive from './components/PdfArchive';
 import type {
+  ActivityDaySummary,
+  ActivityMonthSummary,
   AdminOverviewResponse,
   AdminStats,
   AppStatusResponse,
@@ -40,6 +42,8 @@ export default function App() {
   const [pointRequests, setPointRequests] = useState<PointRequest[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
   const [stats, setStats] = useState<AdminStats | null>(null);
+  const [dailySummaries, setDailySummaries] = useState<ActivityDaySummary[]>([]);
+  const [monthlySummaries, setMonthlySummaries] = useState<ActivityMonthSummary[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
 
   const fetchStatus = useCallback(async () => {
@@ -70,6 +74,8 @@ export default function App() {
         setPointRequests(data.pointRequests);
         setSettings(data.settings);
         setStats(data.stats);
+        setDailySummaries(data.dailySummaries || []);
+        setMonthlySummaries(data.monthlySummaries || []);
       }
     } finally {
       setAdminLoading(false);
@@ -332,9 +338,12 @@ export default function App() {
           {activeTab === 'dashboard' && (
             <AdminDashboard
               users={users}
+              pdfs={pdfs}
               pointRequests={pointRequests}
               settings={settings}
               stats={stats}
+              dailySummaries={dailySummaries}
+              monthlySummaries={monthlySummaries}
               loading={adminLoading}
               adminAuthenticated={adminAuthenticated}
               claimRequired={Boolean(status?.adminClaimRequired)}

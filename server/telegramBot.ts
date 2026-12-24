@@ -10,7 +10,10 @@ import {
   verifyFaydaSessionAndDownloadPdf,
 } from './faydaAdapter.ts';
 import {
+  appendCreditLog,
   createPointRequest,
+  formatAddisDayLabel,
+  formatAddisMonthLabel,
   getOrCreateUser,
   isAdminChatId,
   loadStore,
@@ -18,6 +21,8 @@ import {
   registerUserByAdmin,
   removeUserByAdmin,
   saveStore,
+  toAddisDateKey,
+  toAddisMonthKey,
   type BotLanguage,
   type BotUser,
   type PdfRecord,
@@ -315,7 +320,7 @@ function getMainReplyKeyboard(lang: BotLanguage, chatId?: string): Record<string
       { text: lang === 'am' ? '⭐ ፖይንቴ' : '⭐ My Points' },
     ],
     [
-      { text: lang === 'am' ? '💳 ፖይንት ይግዙ' : '💳 Buy Points' },
+      { text: lang === 'am' ? '💰 ፖይንት ይግዙ' : '💰 Buy Points' },
       { text: lang === 'am' ? '✅ የተወረዱ IDs' : '✅ Downloaded IDs' },
     ],
     [
@@ -349,6 +354,26 @@ function getAllTelegramUsers(): BotUser[] {
   return Object.values(store.users).filter((u) => u.chatId !== 'web-console');
 }
 
+function getPeriodPdfStats() {
+  const store = loadStore();
+  const todayKey = toAddisDateKey();
+  const currentMonthKey = toAddisMonthKey();
+  const weekStartKey = toAddisDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
+  let pdfsToday = 0;
+  let pdfsWeek = 0;
+  let pdfsMonth = 0;
+
+  for (const rec of store.pdfRecords) {
+    const dKey = toAddisDateKey(rec.createdAt);
+    const mKey = toAddisMonthKey(rec.createdAt);
+    if (!dKey || !mKey) continue;
+    if (dKey === todayKey) pdfsToday += 1;
+    if (dKey >= weekStartKey && dKey <= todayKey) pdfsWeek += 1;
+    if (mKey === currentMonthKey) pdfsMonth += 1;
+  }
+  return { todayKey, currentMonthKey, weekStartKey, pdfsToday, pdfsWeek, pdfsMonth };
+}
+
 function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: Record<string, unknown> } {
   const store = loadStore();
   const tgUsers = getAllTelegramUsers();
@@ -358,50 +383,62 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
   const totalPoints = nonAdminUsers.reduce((sum, u) => sum + u.points, 0);
   const totalPointsUsed = tgUsers.reduce((sum, u) => sum + u.verifiedFans.length, 0);
   const pendingRequests = store.pointRequests.filter((r) => r.status === 'pending').length;
+  const { pdfsToday, pdfsWeek, pdfsMonth } = getPeriodPdfStats();
 
   const text =
     lang === 'am'
       ? [
           '🛠 *የአድሚን ዳሽቦርድ (ለእርስዎ ብቻ)*',
           '',
+          `📅 *ዛሬ የወረዱ PDFs:* *${pdfsToday}*`,
+          `📆 *ሳምንታዊ (7 ቀን):* *${pdfsWeek}* · *ወርሃዊ:* *${pdfsMonth}*`,
+          `📄 *ጠቅላላ የተላኩ PDFs:* *${store.pdfRecords.length}*`,
+          '',
           `👥 ጠቅላላ ተጠቃሚዎች: *${nonAdminUsers.length}*`,
-          `✅ ፖይንት ያላቸው: *${activeWithPoints}*`,
-          `🚫 ፖይንት ያለቀባቸው (0): *${outOfPoints}*`,
+          `✅ ፖይንት ያላቸው: *${activeWithPoints}* · 🚫 0 ፖይንት: *${outOfPoints}*`,
           `📩 የፖይንት ጥያቄዎች (Pending): *${pendingRequests}*`,
           `⭐ በተጠቃሚዎች እጅ ያለ (ቀሪ): *${totalPoints} ፖይንት*`,
           `📊 የተጠቀሙት (Paid IDs): *${totalPointsUsed} ፖይንት*`,
-          `📄 የተላኩ PDFs: *${store.pdfRecords.length}*`,
           `🎁 የአዲስ ተጠቃሚ ነፃ ቦነስ: *${store.settings.starterPoints} ፖይንት* (1 ጊዜ ብቻ)`,
           '',
           '*ፈጣን ትዕዛዞች:*',
+          '• `/report` — ዕለታዊ / ሳምንታዊ / ወርሃዊ ሪፖርት',
           '• `/news መልእክት` — ለሁሉም ተጠቃሚዎች ኒውስ ለመላክ',
-          '• `/addpoints CHAT_ID 5` — ፖይንት ለመጨመር',
-          '• `/removepoints CHAT_ID 2` — ፖይንት ለመቀነስ',
-          '• `/adduser CHAT_ID 5` — ተጠቃሚ በID ለመጨመር',
-          '• `/setstarter 2` · `/setcontact @admin`',
+          '• `/addpoints CHAT_ID 5` · `/removepoints CHAT_ID 2`',
+          '• `/adduser CHAT_ID 5` · `/setstarter 2` · `/setcontact @admin`',
         ].join('\n')
       : [
           '🛠 *Admin Dashboard (Owner Only)*',
           '',
+          `📅 *Today's PDFs:* *${pdfsToday}*`,
+          `📆 *Weekly (7d):* *${pdfsWeek}* · *This Month:* *${pdfsMonth}*`,
+          `📄 *All-Time PDFs Delivered:* *${store.pdfRecords.length}*`,
+          '',
           `👥 Total Users: *${nonAdminUsers.length}*`,
-          `✅ Active (With Points / Admin): *${activeWithPoints}*`,
-          `🚫 Out of Points (0): *${outOfPoints}*`,
+          `✅ With Points / Admin: *${activeWithPoints}* · 🚫 0 Points: *${outOfPoints}*`,
           `📩 Pending Point Requests: *${pendingRequests}*`,
           `⭐ Total Points Left: *${totalPoints} pts*`,
           `📊 Total Points Used: *${totalPointsUsed} pts*`,
-          `📄 PDFs Delivered: *${store.pdfRecords.length}*`,
           `🎁 Starter Bonus (once per user): *${store.settings.starterPoints} pts*`,
           '',
           '*Quick Commands:*',
+          '• `/report` — Daily / Weekly / Monthly PDF activity',
           '• `/news Message` — broadcast news to all users',
-          '• `/addpoints CHAT_ID 5` — add points',
-          '• `/removepoints CHAT_ID 2` — remove points',
-          '• `/adduser CHAT_ID 5` — pre-register user by ID',
-          '• `/setstarter 2` · `/setcontact @admin`',
+          '• `/addpoints CHAT_ID 5` · `/removepoints CHAT_ID 2`',
+          '• `/adduser CHAT_ID 5` · `/setstarter 2` · `/setcontact @admin`',
         ].join('\n');
 
   const replyMarkup = {
     inline_keyboard: [
+      [
+        {
+          text:
+            lang === 'am'
+              ? `📊 ዕለታዊ / ሳምንታዊ / ወርሃዊ ሪፖርት (ዛሬ: ${pdfsToday})`
+              : `📊 Daily / Weekly / Monthly Report (Today: ${pdfsToday})`,
+          callback_data: 'adm_rep:daily:0',
+        },
+      ],
       [
         { text: lang === 'am' ? '➕ ፖይንት ጨምር' : '➕ Add Points', callback_data: 'adm_padd:0' },
         { text: lang === 'am' ? '➖ ፖይንት ቀንስ' : '➖ Remove Points', callback_data: 'adm_prem:0' },
@@ -429,6 +466,271 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
   };
 
   return { text, replyMarkup };
+}
+
+type AdminReportPeriod = 'daily' | 'weekly' | 'monthly';
+
+function formatUserRemainingShort(chatId: string): string {
+  const store = loadStore();
+  const u = store.users[chatId];
+  if (isAdminChatId(chatId)) {
+    return '♾️ Unlimited';
+  }
+  const pts = u?.points ?? 0;
+  const birr = u?.balanceEtb ?? pts * 15;
+  return `${pts} pts (${birr} birr)`;
+}
+
+function buildAdminActivityReportPayload(
+  lang: BotLanguage,
+  period: AdminReportPeriod,
+  offset = 0
+): { text: string; replyMarkup: Record<string, unknown> } {
+  const store = loadStore();
+  const todayKey = toAddisDateKey();
+  const currentMonthKey = toAddisMonthKey();
+  const weekStartKey = toAddisDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
+
+  const tabsRow = [
+    { text: period === 'daily' ? '• 📅 Daily •' : '📅 Daily', callback_data: 'adm_rep:daily:0' },
+    { text: period === 'weekly' ? '• 📆 Weekly •' : '📆 Weekly', callback_data: 'adm_rep:weekly:0' },
+    { text: period === 'monthly' ? '• 🗓 Monthly •' : '🗓 Monthly', callback_data: 'adm_rep:monthly:0' },
+  ];
+
+  const inlineKeyboard: Array<Array<{ text: string; callback_data: string }>> = [tabsRow];
+  const lines: string[] = [];
+
+  if (period === 'daily') {
+    const daySet = new Set<string>([todayKey]);
+    for (const rec of store.pdfRecords) {
+      const k = toAddisDateKey(rec.createdAt);
+      if (k) daySet.add(k);
+    }
+    const dayKeys = Array.from(daySet).sort((a, b) => b.localeCompare(a));
+    const idx = Math.max(0, Math.min(offset, dayKeys.length - 1));
+    const selectedKey = dayKeys[idx];
+    const dayLabel = formatAddisDayLabel(selectedKey);
+    const isToday = selectedKey === todayKey;
+
+    const recordsForDay = store.pdfRecords.filter((r) => toAddisDateKey(r.createdAt) === selectedKey);
+    const byUser = new Map<string, number>();
+    for (const rec of recordsForDay) {
+      byUser.set(rec.chatId, (byUser.get(rec.chatId) || 0) + 1);
+    }
+    const sortedUsers = Array.from(byUser.entries()).sort((a, b) => b[1] - a[1]);
+
+    lines.push(
+      lang === 'am'
+        ? `📅 *ዕለታዊ የPDF ሪፖርት — ${dayLabel}${isToday ? ' (ዛሬ)' : ''}*`
+        : `📅 *Daily PDF Report — ${dayLabel}${isToday ? ' (Today)' : ''}*`,
+      '',
+      lang === 'am'
+        ? `📄 *በዚህ ቀን የወረዱ ጠቅላላ PDFs:* *${recordsForDay.length}*`
+        : `📄 *Total PDFs on this day:* *${recordsForDay.length}*`,
+      ''
+    );
+
+    if (sortedUsers.length === 0) {
+      lines.push(lang === 'am' ? 'በዚህ ቀን ምንም PDF አልወረደም።' : 'No PDFs downloaded on this day.');
+    } else {
+      lines.push(
+        lang === 'am'
+          ? '*በተጠቃሚ (የወረደ PDF እና ቀሪ Balance):*'
+          : '*Per User (Downloaded & Remaining Balance):*'
+      );
+      sortedUsers.slice(0, 20).forEach(([cid, count], i) => {
+        const u = store.users[cid];
+        const name = safeMdText(u?.displayName || `User ${cid}`);
+        const leftStr = formatUserRemainingShort(cid);
+        lines.push(`${i + 1}. *${name}* — *${count} PDF${count === 1 ? '' : 's'}* · ቀሪ / Left: *${leftStr}*`);
+      });
+
+      const recentLogs = recordsForDay.slice(0, 8);
+      if (recentLogs.length > 0) {
+        lines.push('', lang === 'am' ? '*የቅርብ ጊዜ ውርዶች:*' : '*Recent Downloads:*');
+        recentLogs.forEach((rec) => {
+          const u = store.users[rec.chatId];
+          const who = safeMdText(u?.displayName || rec.chatId);
+          const tm = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Africa/Addis_Ababa',
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }).format(new Date(rec.createdAt));
+          lines.push(`• ${tm} — *${who}* → ${safeMdText(rec.fullName)}`);
+        });
+      }
+    }
+
+    // Show active balances summary for all users at bottom if helpful
+    const nonAdminBalances = getAllTelegramUsers()
+      .filter((u) => !isAdminChatId(u.chatId) && !byUser.has(u.chatId))
+      .slice(0, 6);
+    if (nonAdminBalances.length > 0) {
+      lines.push('', lang === 'am' ? '*ሌሎች ተጠቃሚዎች (ቀሪ Balance):*' : '*Other Users (Remaining Balance):*');
+      nonAdminBalances.forEach((u) => {
+        lines.push(`• ${safeMdText(u.displayName)}: *${u.points} pts* (${u.balanceEtb} birr)`);
+      });
+    }
+
+    const navRow: Array<{ text: string; callback_data: string }> = [];
+    if (idx < dayKeys.length - 1) {
+      navRow.push({
+        text: `◀ ${formatAddisDayLabel(dayKeys[idx + 1])}`,
+        callback_data: `adm_rep:daily:${idx + 1}`,
+      });
+    }
+    if (idx > 0) {
+      navRow.push({
+        text: `${idx === 1 ? 'Today' : formatAddisDayLabel(dayKeys[idx - 1])} ▶`,
+        callback_data: `adm_rep:daily:${idx - 1}`,
+      });
+    }
+    if (navRow.length > 0) inlineKeyboard.push(navRow);
+  } else if (period === 'weekly') {
+    const recordsWeek = store.pdfRecords.filter((r) => {
+      const k = toAddisDateKey(r.createdAt);
+      return Boolean(k && k >= weekStartKey && k <= todayKey);
+    });
+    const byDay = new Map<string, { total: number; users: Map<string, number> }>();
+    const byUser = new Map<string, number>();
+
+    for (const rec of recordsWeek) {
+      const k = toAddisDateKey(rec.createdAt);
+      if (!k) continue;
+      let d = byDay.get(k);
+      if (!d) {
+        d = { total: 0, users: new Map() };
+        byDay.set(k, d);
+      }
+      d.total += 1;
+      d.users.set(rec.chatId, (d.users.get(rec.chatId) || 0) + 1);
+      byUser.set(rec.chatId, (byUser.get(rec.chatId) || 0) + 1);
+    }
+
+    lines.push(
+      lang === 'am'
+        ? `📆 *ሳምንታዊ የPDF ሪፖርት (${formatAddisDayLabel(weekStartKey)} – ዛሬ)*`
+        : `📆 *Weekly PDF Report (${formatAddisDayLabel(weekStartKey)} – Today)*`,
+      '',
+      lang === 'am'
+        ? `📄 *የ7 ቀን ጠቅላላ PDFs:* *${recordsWeek.length}*`
+        : `📄 *Total 7-Day PDFs:* *${recordsWeek.length}*`,
+      ''
+    );
+
+    const sortedDays = Array.from(byDay.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+    if (sortedDays.length === 0) {
+      lines.push(lang === 'am' ? 'በዚህ ሳምንት ምንም PDF አልወረደም።' : 'No PDFs downloaded in the last 7 days.');
+    } else {
+      lines.push(lang === 'am' ? '*በየቀኑ (Day-by-Day):*' : '*Day-by-Day Breakdown:*');
+      sortedDays.forEach(([dKey, info]) => {
+        const userSummary = Array.from(info.users.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 5)
+          .map(([cid, cnt]) => `${safeMdText(store.users[cid]?.displayName || cid)} (${cnt})`)
+          .join(', ');
+        lines.push(`• *${formatAddisDayLabel(dKey)}*: *${info.total} PDF* — ${userSummary}`);
+      });
+
+      lines.push(
+        '',
+        lang === 'am' ? '*የሳምንቱ ተጠቃሚዎች እና ቀሪ Balance:*' : '*Weekly User Totals & Remaining Balance:*'
+      );
+      Array.from(byUser.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 20)
+        .forEach(([cid, cnt], i) => {
+          const name = safeMdText(store.users[cid]?.displayName || `User ${cid}`);
+          lines.push(`${i + 1}. *${name}* — *${cnt} PDF* · ቀሪ / Left: *${formatUserRemainingShort(cid)}*`);
+        });
+    }
+  } else {
+    const monthSet = new Set<string>([currentMonthKey]);
+    for (const rec of store.pdfRecords) {
+      const m = toAddisMonthKey(rec.createdAt);
+      if (m) monthSet.add(m);
+    }
+    const monthKeys = Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+    const idx = Math.max(0, Math.min(offset, monthKeys.length - 1));
+    const selectedMonth = monthKeys[idx];
+    const monthLabel = formatAddisMonthLabel(selectedMonth);
+
+    const recordsMonth = store.pdfRecords.filter((r) => toAddisMonthKey(r.createdAt) === selectedMonth);
+    const byDay = new Map<string, { total: number; users: Map<string, number> }>();
+    const byUser = new Map<string, number>();
+
+    for (const rec of recordsMonth) {
+      const dKey = toAddisDateKey(rec.createdAt);
+      if (!dKey) continue;
+      let d = byDay.get(dKey);
+      if (!d) {
+        d = { total: 0, users: new Map() };
+        byDay.set(dKey, d);
+      }
+      d.total += 1;
+      d.users.set(rec.chatId, (d.users.get(rec.chatId) || 0) + 1);
+      byUser.set(rec.chatId, (byUser.get(rec.chatId) || 0) + 1);
+    }
+
+    lines.push(
+      lang === 'am' ? `🗓 *ወርሃዊ የPDF ሪፖርት — ${monthLabel}*` : `🗓 *Monthly PDF Report — ${monthLabel}*`,
+      '',
+      lang === 'am'
+        ? `📄 *የወሩ ጠቅላላ PDFs:* *${recordsMonth.length}*`
+        : `📄 *Total PDFs in ${monthLabel}:* *${recordsMonth.length}*`,
+      ''
+    );
+
+    const sortedDays = Array.from(byDay.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+    if (sortedDays.length === 0) {
+      lines.push(lang === 'am' ? 'በዚህ ወር ምንም PDF አልወረደም።' : 'No PDFs downloaded in this month.');
+    } else {
+      lines.push(lang === 'am' ? '*በቀናት (Daily Totals):*' : '*Daily Totals in Month:*');
+      sortedDays.slice(0, 15).forEach(([dKey, info]) => {
+        const parts = Array.from(info.users.entries())
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 4)
+          .map(([cid, cnt]) => `${safeMdText(store.users[cid]?.displayName || cid)} (${cnt})`)
+          .join(', ');
+        lines.push(`• *${formatAddisDayLabel(dKey)}*: *${info.total}* — ${parts}`);
+      });
+
+      lines.push(
+        '',
+        lang === 'am' ? '*የወሩ ተጠቃሚዎች እና ቀሪ Balance:*' : '*Monthly User Totals & Remaining Balance:*'
+      );
+      Array.from(byUser.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 20)
+        .forEach(([cid, cnt], i) => {
+          const name = safeMdText(store.users[cid]?.displayName || `User ${cid}`);
+          lines.push(`${i + 1}. *${name}* — *${cnt} PDF* · ቀሪ / Left: *${formatUserRemainingShort(cid)}*`);
+        });
+    }
+
+    const navRow: Array<{ text: string; callback_data: string }> = [];
+    if (idx < monthKeys.length - 1) {
+      navRow.push({
+        text: `◀ ${formatAddisMonthLabel(monthKeys[idx + 1])}`,
+        callback_data: `adm_rep:monthly:${idx + 1}`,
+      });
+    }
+    if (idx > 0) {
+      navRow.push({
+        text: `${formatAddisMonthLabel(monthKeys[idx - 1])} ▶`,
+        callback_data: `adm_rep:monthly:${idx - 1}`,
+      });
+    }
+    if (navRow.length > 0) inlineKeyboard.push(navRow);
+  }
+
+  inlineKeyboard.push([
+    { text: lang === 'am' ? '🔄 አድስ' : '🔄 Refresh', callback_data: `adm_rep:${period}:${offset}` },
+    { text: lang === 'am' ? '⬅️ ወደ አድሚን' : '⬅️ Back to Admin', callback_data: 'adm_home' },
+  ]);
+
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: inlineKeyboard } };
 }
 
 type AdminListMode = 'all' | 'zero' | 'padd' | 'prem';
@@ -822,6 +1124,9 @@ async function applyAdminPointsChange(
   targetUser.points = nextPoints;
   targetUser.balanceEtb = targetUser.points * targetUser.pdfPriceEtb;
   targetUser.updatedAt = new Date().toISOString();
+  if (delta !== 0) {
+    appendCreditLog(store, targetChatId, delta, delta > 0 ? 'topup' : 'adjustment');
+  }
   saveStore(store);
 
   let notified = false;
@@ -889,12 +1194,12 @@ function getAdminContactLine(lang: BotLanguage): string {
   const contact = loadStore().settings.adminContact.trim();
   if (!contact) {
     return lang === 'am'
-      ? 'ፖይንት ለመግዛት *💳 ፖይንት ይግዙ* የሚለውን ይጫኑ ወይም User IDዎን ለአድሚኑ ይላኩ።'
-      : 'Tap *💳 Buy Points* or send your User ID to the admin to buy points.';
+      ? 'ፖይንት ለመግዛት *💰 ፖይንት ይግዙ* የሚለውን ይጫኑ ወይም User IDዎን ለአድሚኑ ይላኩ።'
+      : 'Tap *💰 Buy Points* or send your User ID to the admin to top up.';
   }
   return lang === 'am'
-    ? `ፖይንት ለመግዛት *💳 ፖይንት ይግዙ* ይጫኑ ወይም *${contact}* ላይ ያነጋግሩ።`
-    : `Tap *💳 Buy Points* or contact the admin (*${contact}*) to add points.`;
+    ? `ፖይንት ለመግዛት *💰 ፖይንት ይግዙ* ይጫኑ ወይም *${contact}* ላይ ያነጋግሩ።`
+    : `Tap *💰 Buy Points* or contact the admin (*${contact}*) to top up.`;
 }
 
 async function handlePointsRequest(chatId: string, user: BotUser): Promise<void> {
@@ -991,56 +1296,286 @@ export function formatWelcomeSummary(user: BotUser): string {
   ].join('\n');
 }
 
+function getUserDashboardInlineKeyboard(lang: BotLanguage): Record<string, unknown> {
+  return {
+    inline_keyboard: [
+      [
+        { text: lang === 'am' ? '🔄 አድስ (Refresh)' : '🔄 Refresh', callback_data: 'user_dash' },
+        { text: lang === 'am' ? '💰 ፖይንት ይግዙ' : '💰 Buy Points', callback_data: 'request_points' },
+      ],
+      [
+        { text: lang === 'am' ? '📜 ወርሃዊ መግለጫ' : '📜 Monthly statement', callback_data: 'user_stmt' },
+        { text: lang === 'am' ? '🧾 ግብይቶች (History)' : '🧾 Transactions', callback_data: 'user_tx:0' },
+      ],
+    ],
+  };
+}
+
 export function formatAccountSummary(user: BotUser): string {
+  const store = loadStore();
   const isAdmin = isAdminChatId(user.chatId);
+  const memberSince = toAddisDateKey(user.createdAt || user.updatedAt) || '—';
+  const todayKey = toAddisDateKey();
+  const currentMonthKey = toAddisMonthKey();
+
+  const userPdfs = store.pdfRecords.filter((r) => r.chatId === user.chatId);
+  const todayCount = userPdfs.filter((r) => toAddisDateKey(r.createdAt) === todayKey).length;
+  const monthPdfs = userPdfs.filter((r) => toAddisMonthKey(r.createdAt) === currentMonthKey);
+  const monthUsedPts = monthPdfs.reduce((s, r) => s + (r.pointsDeducted || 0), 0);
+  const monthUsedBirr = monthUsedPts * user.pdfPriceEtb;
+
+  const monthCredits = store.creditLogs.filter(
+    (c) => c.chatId === user.chatId && c.deltaPoints > 0 && toAddisMonthKey(c.createdAt) === currentMonthKey
+  );
+  const monthAddedBirr = monthCredits.reduce((s, c) => s + c.amountEtb, 0);
+
   if (isAdmin) {
     if (user.language === 'am') {
       return [
-        '👑 *የአድሚን መለያ እና ፖይንት*',
+        '📊 *ዳሽቦርድ (አድሚን)*',
+        '──────────────',
+        '👑 *User (Admin)*',
+        `🆔 ID: \`${user.chatId}\``,
+        `📅 Member since ${memberSince}`,
         '',
-        '• ቀሪ ፖይንት: *♾️ Unlimited (Admin)*',
-        `• የተወረዱ PDF: *${user.downloadsUsed}*`,
-        `• Chat ID: \`${user.chatId}\``,
+        '💰 Balance: *♾️ Unlimited (Admin)*',
+        `📄 የተወረዱ PDF: *${user.downloadsUsed}* (ዛሬ: *${todayCount}* · ወር: *${monthPdfs.length}*)`,
         '',
-        '📌 *አድሚን ስለሆኑ ያለ ገደብ (Unlimited) PDF ማውረድ ይችላሉ*',
-        '🪪 ለመጀመር 16-አሃዝ *FAN* ቁጥርዎን ይላኩ።',
+        '✅ *አድሚን ስለሆኑ ያለ ገደብ PDF ማውረድ ይችላሉ*',
       ].join('\n');
     }
     return [
-      '👑 *Admin Account & Points*',
+      '📊 *Dashboard (Admin)*',
+      '──────────────',
+      '👑 *User (Owner)*',
+      `🆔 ID: \`${user.chatId}\``,
+      `📅 Member since ${memberSince}`,
       '',
-      '• Available points: *♾️ Unlimited (Admin)*',
-      `• PDFs downloaded: *${user.downloadsUsed}*`,
-      `• Chat ID: \`${user.chatId}\``,
+      '💰 Balance: *♾️ Unlimited (Admin)*',
+      `📄 PDFs downloaded: *${user.downloadsUsed}* (Today: *${todayCount}* · This month: *${monthPdfs.length}*)`,
       '',
-      '📌 *Owner account — unlimited PDFs with 0 point deduction*',
-      '🪪 Send your 16-digit *FAN* number to receive an OTP.',
+      '✅ *Ready — unlimited PDFs with 0 deduction.*',
     ].join('\n');
   }
 
-  const contactHint = user.points <= 0 ? `\n\n${getAdminContactLine(user.language)}` : '';
+  const readyLine =
+    user.points > 0
+      ? user.language === 'am'
+        ? `✅ ዝግጁ — *${user.points}* ተጨማሪ PDFs ማውረድ ይችላሉ።`
+        : `✅ Ready — you can download *${user.points}* more PDF${user.points === 1 ? '' : 's'}.`
+      : user.language === 'am'
+        ? '⚠️ *0 ፖይንት ቀሪ* — ለመቀጠል 💰 *ፖይንት ይግዙ* ይጫኑ።'
+        : '⚠️ *Out of points* — tap 💰 *Buy Points* to top up.';
+
   if (user.language === 'am') {
     return [
-      '⭐ *የእኔ መለያ እና ፖይንት*',
+      '📊 *የእኔ ዳሽቦርድ / ፖይንት*',
+      '──────────────',
+      '👤 *User*',
+      `🆔 ID: \`${user.chatId}\``,
+      `📅 Member since ${memberSince}`,
       '',
-      `• ቀሪ ፖይንት: *${user.points}*`,
-      `• የተወረዱ PDF: *${user.downloadsUsed}*`,
-      `• Chat ID: \`${user.chatId}\``,
+      `💰 ቀሪ Balance: *${user.balanceEtb} birr* (*${user.points} ፖይንት*)`,
+      `🏷 ዋጋ: *1 ፖይንት (${user.pdfPriceEtb} birr) / አዲስ PDF*`,
       '',
-      '📌 *1 ፖይንት = 1 አዲስ PDF* (ድጋሚ ውርድ ነፃ ነው)',
-      '🪪 ለመቀጠል 16-አሃዝ *FAN* ቁጥርዎን ይላኩ።',
-    ].join('\n') + contactHint;
+      `📊 የተወረዱ PDFs: *${user.downloadsUsed}* (ዛሬ: *${todayCount}*)`,
+      '──────────────',
+      '📅 *በዚህ ወር (This month):*',
+      `   ➕ የተጨመረ: *${monthAddedBirr.toLocaleString()} birr*`,
+      `   ➖ የተጠቀሙት: *${monthUsedBirr.toLocaleString()} birr* (${monthPdfs.length} PDFs)`,
+      '──────────────',
+      readyLine,
+    ].join('\n');
   }
+
   return [
-    '⭐ *My Account & Points*',
+    '📊 *Dashboard*',
+    '──────────────',
+    '👤 *User*',
+    `🆔 ID: \`${user.chatId}\``,
+    `📅 Member since ${memberSince}`,
     '',
-    `• Available points: *${user.points}*`,
-    `• PDFs downloaded: *${user.downloadsUsed}*`,
-    `• Chat ID: \`${user.chatId}\``,
+    `💰 Balance: *${user.balanceEtb} birr* (*${user.points} pt${user.points === 1 ? '' : 's'} left*)`,
+    `🏷 Price: *1 point (${user.pdfPriceEtb} birr) / PDF*`,
     '',
-    '📌 *1 Point = 1 new PDF* (Re-downloads are free)',
-    '🪪 Send your 16-digit *FAN* number to receive an OTP.',
-  ].join('\n') + contactHint;
+    `📊 PDFs downloaded: *${user.downloadsUsed}* (Today: *${todayCount}*)`,
+    '──────────────',
+    '📅 *This month:*',
+    `   ➕ Added: *${monthAddedBirr.toLocaleString()} birr*`,
+    `   ➖ Used: *${monthUsedBirr.toLocaleString()} birr* (${monthPdfs.length} PDFs)`,
+    '──────────────',
+    readyLine,
+  ].join('\n');
+}
+
+function buildUserStatementPayload(user: BotUser): { text: string; replyMarkup: Record<string, unknown> } {
+  const store = loadStore();
+  const pdfs = store.pdfRecords.filter((r) => r.chatId === user.chatId);
+  const credits = store.creditLogs.filter((c) => c.chatId === user.chatId);
+
+  const monthSet = new Set<string>();
+  const currentMonth = toAddisMonthKey();
+  if (currentMonth) monthSet.add(currentMonth);
+  pdfs.forEach((p) => {
+    const m = toAddisMonthKey(p.createdAt);
+    if (m) monthSet.add(m);
+  });
+  credits.forEach((c) => {
+    const m = toAddisMonthKey(c.createdAt);
+    if (m) monthSet.add(m);
+  });
+
+  const months = Array.from(monthSet).sort((a, b) => b.localeCompare(a)).slice(0, 6);
+  const lines = [
+    user.language === 'am' ? '📜 *ወርሃዊ መግለጫ (Your statement)*' : '📜 *Your statement*',
+    '──────────────',
+  ];
+
+  let allAddedBirr = 0;
+  let allBonusBirr = 0;
+  let allUsedBirr = 0;
+  let allPdfCount = 0;
+
+  for (const mKey of months) {
+    const mPdfs = pdfs.filter((p) => toAddisMonthKey(p.createdAt) === mKey);
+    const mCredits = credits.filter((c) => toAddisMonthKey(c.createdAt) === mKey);
+
+    const addedBirr = mCredits
+      .filter((c) => c.kind === 'topup' && c.deltaPoints > 0)
+      .reduce((s, c) => s + c.amountEtb, 0);
+    const bonusBirr = mCredits
+      .filter((c) => c.kind === 'starter' && c.deltaPoints > 0)
+      .reduce((s, c) => s + c.amountEtb, 0);
+    const adjBirr = mCredits
+      .filter((c) => c.kind === 'adjustment')
+      .reduce((s, c) => s + c.amountEtb, 0);
+    const usedBirr = mPdfs.reduce((s, p) => s + (p.pointsDeducted || 0) * user.pdfPriceEtb, 0);
+
+    lines.push(`📅 *${formatAddisMonthLabel(mKey)}*`);
+    lines.push(`   ➕ Added: *${addedBirr.toLocaleString()} birr*`);
+    if (bonusBirr > 0) {
+      lines.push(`   🎁 Bonus: *${bonusBirr.toLocaleString()} birr*`);
+    }
+    lines.push(`   ➖ Used: *${usedBirr.toLocaleString()} birr* (${mPdfs.length} PDF${mPdfs.length === 1 ? '' : 's'})`);
+    if (adjBirr !== 0) {
+      lines.push(`   ⚖️ Adjustment: *${adjBirr >= 0 ? '+' : ''}${adjBirr.toLocaleString()} birr*`);
+    }
+    lines.push('──────────────');
+  }
+
+  allAddedBirr = credits
+    .filter((c) => c.kind === 'topup' && c.deltaPoints > 0)
+    .reduce((s, c) => s + c.amountEtb, 0);
+  allBonusBirr = credits
+    .filter((c) => c.kind === 'starter' && c.deltaPoints > 0)
+    .reduce((s, c) => s + c.amountEtb, 0);
+  allUsedBirr = pdfs.reduce((s, p) => s + (p.pointsDeducted || 0) * user.pdfPriceEtb, 0);
+  allPdfCount = pdfs.length;
+
+  lines.push(
+    user.language === 'am' ? '📌 *ጠቅላላ (All time)*' : '📌 *All time*',
+    `   ➕ Added: *${allAddedBirr.toLocaleString()} birr*`,
+    ...(allBonusBirr > 0 ? [`   🎁 Bonus: *${allBonusBirr.toLocaleString()} birr*`] : []),
+    `   ➖ Used: *${allUsedBirr.toLocaleString()} birr* (${allPdfCount} PDF${allPdfCount === 1 ? '' : 's'})`,
+    `   💰 Current Balance: *${user.balanceEtb.toLocaleString()} birr* (${user.points} pts)`
+  );
+
+  return {
+    text: lines.join('\n'),
+    replyMarkup: {
+      inline_keyboard: [
+        [
+          { text: user.language === 'am' ? '🧾 ግብይቶች' : '🧾 Transactions', callback_data: 'user_tx:0' },
+          { text: user.language === 'am' ? '📊 ዳሽቦርድ' : '📊 Dashboard', callback_data: 'user_dash' },
+        ],
+      ],
+    },
+  };
+}
+
+function buildUserTransactionsPayload(
+  user: BotUser,
+  page = 0
+): { text: string; replyMarkup: Record<string, unknown> } {
+  const store = loadStore();
+  type TxEntry = {
+    createdAt: string;
+    line: string;
+  };
+
+  const fmtTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Africa/Addis_Ababa',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(d);
+  };
+
+  const entries: TxEntry[] = [];
+  for (const p of store.pdfRecords) {
+    if (p.chatId !== user.chatId) continue;
+    const costBirr = (p.pointsDeducted || 0) * user.pdfPriceEtb;
+    const costText = p.pointsDeducted > 0 ? `*−${costBirr} birr* (−1 pt)` : '*0 birr* (Free re-download)';
+    entries.push({
+      createdAt: p.createdAt,
+      line: `${fmtTime(p.createdAt)}\n📄 PDF downloaded — ${safeMdText(p.fullName)}\n${costText}`,
+    });
+  }
+
+  for (const c of store.creditLogs) {
+    if (c.chatId !== user.chatId) continue;
+    const sign = c.deltaPoints >= 0 ? '+' : '−';
+    const absBirr = Math.abs(c.amountEtb);
+    const absPts = Math.abs(c.deltaPoints);
+    const label = c.kind === 'starter' ? '🎁 Starter bonus' : c.deltaPoints >= 0 ? '💰 Points added' : '⚖️ Adjustment';
+    entries.push({
+      createdAt: c.createdAt,
+      line: `${fmtTime(c.createdAt)}\n${label}\n*${sign}${absBirr} birr* (${sign}${absPts} pt${absPts === 1 ? '' : 's'})`,
+    });
+  }
+
+  entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const pageSize = 8;
+  const totalPages = Math.max(1, Math.ceil(entries.length / pageSize));
+  const safePage = Math.max(0, Math.min(page, totalPages - 1));
+  const slice = entries.slice(safePage * pageSize, safePage * pageSize + pageSize);
+
+  const lines = [
+    user.language === 'am' ? '🧾 *የእርስዎ ግብይቶች (Your transactions)*' : '🧾 *Your transactions*',
+    '──────────────',
+  ];
+  if (slice.length === 0) {
+    lines.push(user.language === 'am' ? 'እስካሁን ምንም ግብይት የለም።' : 'No transactions yet.');
+  } else {
+    slice.forEach((e) => {
+      lines.push(e.line, '');
+    });
+    if (totalPages > 1) {
+      lines.push(`Page ${safePage + 1}/${totalPages}`);
+    }
+  }
+
+  const inlineKeyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+  const navRow: Array<{ text: string; callback_data: string }> = [];
+  if (safePage > 0) {
+    navRow.push({ text: '◀ Newer', callback_data: `user_tx:${safePage - 1}` });
+  }
+  if (safePage < totalPages - 1) {
+    navRow.push({ text: 'Older ▶', callback_data: `user_tx:${safePage + 1}` });
+  }
+  if (navRow.length > 0) inlineKeyboard.push(navRow);
+  inlineKeyboard.push([
+    { text: user.language === 'am' ? '📜 ወርሃዊ መግለጫ' : '📜 Monthly statement', callback_data: 'user_stmt' },
+    { text: user.language === 'am' ? '📊 ዳሽቦርድ' : '📊 Dashboard', callback_data: 'user_dash' },
+  ]);
+
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: inlineKeyboard } };
 }
 
 export async function handleForgotFanByPhone(
@@ -1141,15 +1676,20 @@ export async function initiateFanOtpFlow(
   const isAdmin = isAdminChatId(chatId);
   const isRedownload = user.verifiedFans.includes(fan);
   if (!isAdmin && !isRedownload && user.points <= 0) {
-    const contactLine = getAdminContactLine(user.language);
+    const contact = loadStore().settings.adminContact.trim();
+    const extraContact = contact
+      ? user.language === 'am'
+        ? `\n📞 አድሚን: *${contact}*`
+        : `\n📞 Admin: *${contact}*`
+      : '';
     return {
       ok: false,
       hasPendingOtp: false,
       outOfPoints: true,
       messages: [
         user.language === 'am'
-          ? `⚠️ *ፖይንትዎ አልቋል (0 ፖይንት)*\n\nአዲስ PDF ለማውረድ ቢያንስ 1 ፖይንት ያስፈልጋል።\n${contactLine}\n\nየእርስዎ Chat ID: \`${chatId}\``
-          : `⚠️ *You are out of points (0 points left)*\n\nEach new PDF requires 1 point.\n${contactLine}\n\nYour Chat ID: \`${chatId}\``,
+          ? `❌ በቂ ፖይንት የለዎትም — ይህ PDF *1 ፖይንት* (${user.pdfPriceEtb} ETB) ያስከፍላል፣ ቀሪ ፖይንትዎ *${user.points}* ነው።\nለመሙላት 💰 *ፖይንት ይግዙ* (Buy Points) ይጫኑ።${extraContact}`
+          : `❌ Not enough points — this PDF costs *1 point* (${user.pdfPriceEtb} ETB), you have *${user.points}*.\nTap 💰 *Buy Points* to top up.${extraContact}`,
       ],
     };
   }
@@ -1336,8 +1876,8 @@ export async function verifyOtpAndCreatePdf(
       createdAt: new Date().toISOString(),
     };
     store.pdfRecords.unshift(record);
-    if (store.pdfRecords.length > 100) {
-      store.pdfRecords.length = 100;
+    if (store.pdfRecords.length > 5000) {
+      store.pdfRecords.length = 5000;
     }
     saveStore(store);
 
@@ -1464,7 +2004,7 @@ async function runFanOtpRequest(
             inline_keyboard: [
               [
                 {
-                  text: lang === 'am' ? '💳 ፖይንት ይግዙ / Buy Points' : '💳 Buy Points',
+                  text: lang === 'am' ? '💰 ፖይንት ይግዙ / Buy Points' : '💰 Buy Points',
                   callback_data: 'request_points',
                 },
               ],
@@ -1510,6 +2050,21 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         awaitingAdminInput.delete(chatId);
         void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
         const view = buildAdminHomePayload(user.language);
+        if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup))) {
+          return;
+        }
+        await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+        return;
+      }
+
+      if (cbData.startsWith('adm_rep:')) {
+        awaitingAdminInput.delete(chatId);
+        void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+        const [, rawPeriod, rawOffset] = cbData.split(':');
+        const period: AdminReportPeriod =
+          rawPeriod === 'weekly' ? 'weekly' : rawPeriod === 'monthly' ? 'monthly' : 'daily';
+        const offset = Math.max(0, Math.floor(Number(rawOffset) || 0));
+        const view = buildAdminActivityReportPayload(user.language, period, offset);
         if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup))) {
           return;
         }
@@ -1834,6 +2389,38 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       return;
     }
 
+    if (cbData === 'user_dash') {
+      void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+      const textDash = formatAccountSummary(user);
+      const kb = getUserDashboardInlineKeyboard(user.language);
+      if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, textDash, kb))) {
+        return;
+      }
+      await sendTelegramMessage(chatId, textDash, kb);
+      return;
+    }
+
+    if (cbData === 'user_stmt') {
+      void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+      const view = buildUserStatementPayload(user);
+      if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup))) {
+        return;
+      }
+      await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+      return;
+    }
+
+    if (cbData.startsWith('user_tx:')) {
+      void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+      const page = Math.max(0, Math.floor(Number(cbData.split(':')[1]) || 0));
+      const view = buildUserTransactionsPayload(user, page);
+      if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup))) {
+        return;
+      }
+      await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+      return;
+    }
+
     if (cbData === 'request_points') {
       await telegramRequest('answerCallbackQuery', { callback_query_id: cb.id, text: 'Request sent' }).catch(() => {});
       await handlePointsRequest(chatId, user);
@@ -1925,6 +2512,14 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     awaitingAdminInput.delete(chatId);
     awaitingPhoneForForgotChats.delete(chatId);
     const view = buildAdminHomePayload(user.language);
+    await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+    return;
+  }
+
+  if (isAdmin && (text === '/report' || text === '/daily' || text === '/stats')) {
+    awaitingAdminInput.delete(chatId);
+    awaitingPhoneForForgotChats.delete(chatId);
+    const view = buildAdminActivityReportPayload(user.language, 'daily', 0);
     await sendTelegramMessage(chatId, view.text, view.replyMarkup);
     return;
   }
@@ -2256,7 +2851,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       await sendTelegramMessage(chatId, view.text, view.replyMarkup);
       return;
     }
-    await sendTelegramMessage(chatId, formatAccountSummary(user), getMainReplyKeyboard(user.language, chatId));
+    await sendTelegramMessage(chatId, formatAccountSummary(user), getUserDashboardInlineKeyboard(user.language));
     return;
   }
 

@@ -16,6 +16,7 @@ export interface BotUser {
   lastFan: string | null;
   verifiedFans: string[];
   starterBonusClaimed?: boolean;
+  createdAt?: string;
   updatedAt: string;
 }
 
@@ -60,6 +61,15 @@ export interface PdfRecord {
   createdAt: string;
 }
 
+export interface CreditLog {
+  id: string;
+  chatId: string;
+  deltaPoints: number;
+  amountEtb: number;
+  kind: 'starter' | 'topup' | 'adjustment';
+  createdAt: string;
+}
+
 export interface StoreState {
   adminPasswordHash: string | null;
   settings: StoreSettings;
@@ -67,6 +77,7 @@ export interface StoreState {
   otpSessions: Record<string, OtpSession>;
   pdfRecords: PdfRecord[];
   pointRequests: PointRequest[];
+  creditLogs: CreditLog[];
   claimedStarterBonusIds: Record<string, StarterBonusClaim>;
 }
 
@@ -128,12 +139,14 @@ function createInitialState(): StoreState {
         lastFan: null,
         verifiedFans: [],
         starterBonusClaimed: true,
+        createdAt: now,
         updatedAt: now,
       },
     },
     otpSessions: {},
     pdfRecords: [],
     pointRequests: [],
+    creditLogs: [],
     claimedStarterBonusIds: {
       ...existingLedger,
       'web-console': existingLedger['web-console'] || {
@@ -155,6 +168,7 @@ function normalizeUserPoints(user: Partial<BotUser> & Pick<BotUser, 'chatId'>): 
     typeof user.points === 'number' && Number.isFinite(user.points)
       ? Math.max(0, Math.floor(user.points))
       : Math.max(0, Math.floor((typeof user.balanceEtb === 'number' ? user.balanceEtb : 0) / pdfPriceEtb));
+  const fallbackNow = new Date().toISOString();
 
   return {
     chatId: user.chatId,
@@ -167,7 +181,8 @@ function normalizeUserPoints(user: Partial<BotUser> & Pick<BotUser, 'chatId'>): 
     pdfPriceEtb,
     lastFan: typeof user.lastFan === 'string' ? user.lastFan : null,
     verifiedFans: Array.isArray(user.verifiedFans) ? user.verifiedFans : [],
-    updatedAt: user.updatedAt || new Date().toISOString(),
+    createdAt: typeof user.createdAt === 'string' ? user.createdAt : user.updatedAt || fallbackNow,
+    updatedAt: user.updatedAt || fallbackNow,
   };
 }
 
@@ -225,6 +240,7 @@ export function loadStore(): StoreState {
       otpSessions: parsed.otpSessions && typeof parsed.otpSessions === 'object' ? parsed.otpSessions : {},
       pdfRecords: Array.isArray(parsed.pdfRecords) ? parsed.pdfRecords : [],
       pointRequests: Array.isArray(parsed.pointRequests) ? parsed.pointRequests : [],
+      creditLogs: Array.isArray(parsed.creditLogs) ? parsed.creditLogs : [],
       claimedStarterBonusIds: mergedLedger,
     };
     if (ledgerChanged || !fs.existsSync(BONUS_LEDGER_PATH)) {
@@ -315,6 +331,7 @@ export function registerUserByAdmin(
     lastFan: null,
     verifiedFans: [],
     starterBonusClaimed: true,
+    createdAt: now,
     updatedAt: now,
   };
   store.users[chatId] = user;
@@ -322,6 +339,9 @@ export function registerUserByAdmin(
     claimedAt: now,
     pointsGranted: safePoints,
   };
+  if (safePoints > 0) {
+    appendCreditLog(store, chatId, safePoints, 'topup');
+  }
   saveStore(store, true);
   return { user, created: true };
 }
@@ -387,9 +407,13 @@ export function getOrCreateUser(
     lastFan: null,
     verifiedFans: [],
     starterBonusClaimed: true,
+    createdAt: now,
     updatedAt: now,
   };
   store.users[chatId] = user;
+  if (initialPoints > 0) {
+    appendCreditLog(store, chatId, initialPoints, 'starter');
+  }
   saveStore(store, !alreadyClaimed);
   return user;
 }
@@ -452,3 +476,68 @@ export function isAdminChatId(chatId: string): boolean {
   const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
   return Boolean(adminChatId && chatId === adminChatId);
 }
+
+export function appendCreditLog(
+  store: StoreState,
+  chatId: string,
+  deltaPoints: number,
+  kind: CreditLog['kind']
+): void {
+  if (!deltaPoints) return;
+  const priceEtb = store.users[chatId]?.pdfPriceEtb || DEFAULT_PDF_PRICE_ETB;
+  store.creditLogs.unshift({
+    id: crypto.randomUUID(),
+    chatId,
+    deltaPoints,
+    amountEtb: deltaPoints * priceEtb,
+    kind,
+    createdAt: new Date().toISOString(),
+  });
+  if (store.creditLogs.length > 5000) {
+    store.creditLogs.length = 5000;
+  }
+}
+
+const ADDIS_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Africa/Addis_Ababa',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const ADDIS_DISPLAY_DATE_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Africa/Addis_Ababa',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+});
+
+const ADDIS_MONTH_LABEL_FMT = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Africa/Addis_Ababa',
+  month: 'long',
+  year: 'numeric',
+});
+
+export function toAddisDateKey(input: string | Date = new Date()): string {
+  const d = input instanceof Date ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  return ADDIS_DATE_FMT.format(d);
+}
+
+export function toAddisMonthKey(input: string | Date = new Date()): string {
+  const key = toAddisDateKey(input);
+  return key ? key.slice(0, 7) : '';
+}
+
+export function formatAddisDayLabel(dateKey: string): string {
+  const d = new Date(`${dateKey}T12:00:00+03:00`);
+  if (Number.isNaN(d.getTime())) return dateKey;
+  return ADDIS_DISPLAY_DATE_FMT.format(d);
+}
+
+export function formatAddisMonthLabel(monthKey: string): string {
+  const d = new Date(`${monthKey}-15T12:00:00+03:00`);
+  if (Number.isNaN(d.getTime())) return monthKey;
+  return ADDIS_MONTH_LABEL_FMT.format(d);
+}
+
