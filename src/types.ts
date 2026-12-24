@@ -1,4 +1,4 @@
-export type BotLanguage = 'en' | 'am';
+export type BotLanguage = 'en' | 'am' | 'om';
 
 export interface FaydaConfigStatus {
   apiBaseUrlConfigured: boolean;
@@ -56,6 +56,9 @@ export interface PointRequest {
   displayName: string;
   status: 'pending' | 'approved' | 'dismissed';
   pointsAdded?: number;
+  hasProof?: boolean;
+  proofCaption?: string;
+  proofSubmittedAt?: string;
   createdAt: string;
   resolvedAt?: string;
 }

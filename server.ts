@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import { fetchFaydaApiBalance, getFaydaConfigStatus } from './server/faydaAdapter.ts';
 import {
   PDF_DIR,
+  PROOFS_DIR,
   appendCreditLog,
   createPointRequest,
   formatAddisDayLabel,
@@ -28,6 +29,7 @@ import {
   addOrRegisterUserAndNotify,
   broadcastNewsToUsers,
   fetchBotIdentity,
+  fetchTelegramFileBuffer,
   formatAccountSummary,
   getTelegramRuntimeStatus,
   handleForgotFanByPhone,
@@ -541,7 +543,19 @@ async function createApp(): Promise<void> {
       }));
     const telegramUsers = users.filter((u) => u.chatId !== 'web-console');
     const pdfs = store.pdfRecords.slice(0, 200);
-    const pointRequests = store.pointRequests.slice(0, 100);
+    const pointRequests = store.pointRequests.slice(0, 100).map((r) => ({
+      id: r.id,
+      chatId: r.chatId,
+      username: r.username,
+      displayName: r.displayName,
+      status: r.status,
+      pointsAdded: r.pointsAdded,
+      hasProof: Boolean(r.proofImageName || r.proofFileId),
+      proofCaption: r.proofCaption,
+      proofSubmittedAt: r.proofSubmittedAt,
+      createdAt: r.createdAt,
+      resolvedAt: r.resolvedAt,
+    }));
     const stats = {
       totalUsers: telegramUsers.length,
       allUsersIncludingSimulator: users.length,
@@ -706,6 +720,39 @@ async function createApp(): Promise<void> {
     }
 
     res.json({ user, addedAmount, notified });
+  });
+
+  app.get('/api/admin/point-requests/:id/proof', requireAdmin, async (req, res) => {
+    const reqId = req.params.id;
+    const store = loadStore();
+    const request = store.pointRequests.find((r) => r.id === reqId);
+    if (!request || (!request.proofImageName && !request.proofFileId)) {
+      res.status(404).json({ error: 'Payment proof screenshot not found.' });
+      return;
+    }
+
+    if (request.proofImageName) {
+      const safeName = path.basename(request.proofImageName);
+      const resolvedPath = path.resolve(PROOFS_DIR, safeName);
+      if (resolvedPath.startsWith(PROOFS_DIR + path.sep) && fs.existsSync(resolvedPath)) {
+        res.setHeader('Content-Type', request.proofMimeType || 'image/jpeg');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        fs.createReadStream(resolvedPath).pipe(res);
+        return;
+      }
+    }
+
+    if (request.proofFileId && isTelegramConfigured()) {
+      const fetched = await fetchTelegramFileBuffer(request.proofFileId);
+      if (fetched) {
+        res.setHeader('Content-Type', fetched.mimeType);
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.send(fetched.buffer);
+        return;
+      }
+    }
+
+    res.status(404).json({ error: 'Screenshot file is no longer available.' });
   });
 
   app.post('/api/admin/point-requests/:id/resolve', requireAdmin, async (req, res) => {

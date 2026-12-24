@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Calendar,
   Check,
+  Image as ImageIcon,
   Lock,
   Megaphone,
   Minus,
@@ -57,6 +58,7 @@ interface AdminDashboardProps {
   onSaveSettings: (
     settings: StoreSettings
   ) => Promise<{ ok: boolean; error?: string }>;
+  onFetchProof: (requestId: string) => Promise<string | null>;
 }
 
 type UserFilter = 'all' | 'zero' | 'active' | 'requested';
@@ -120,6 +122,7 @@ export default function AdminDashboard({
   onBroadcastNews,
   onResolveRequest,
   onSaveSettings,
+  onFetchProof,
 }: AdminDashboardProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<UserFilter>('all');
@@ -141,6 +144,37 @@ export default function AdminDashboard({
   const [customUserChatId, setCustomUserChatId] = useState<string | null>(null);
   const [customUserAmount, setCustomUserAmount] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [proofModal, setProofModal] = useState<{
+    req: PointRequest;
+    imageUrl: string | null;
+    loading: boolean;
+    error?: string;
+  } | null>(null);
+
+  const closeProofModal = () => {
+    if (proofModal?.imageUrl) {
+      URL.revokeObjectURL(proofModal.imageUrl);
+    }
+    setProofModal(null);
+  };
+
+  const openProofModal = async (req: PointRequest) => {
+    if (proofModal?.imageUrl) {
+      URL.revokeObjectURL(proofModal.imageUrl);
+    }
+    setProofModal({ req, imageUrl: null, loading: true });
+    const url = await onFetchProof(req.id);
+    if (!url) {
+      setProofModal({
+        req,
+        imageUrl: null,
+        loading: false,
+        error: 'Screenshot could not be loaded (file may have expired or been removed).',
+      });
+      return;
+    }
+    setProofModal({ req, imageUrl: url, loading: false });
+  };
 
   useEffect(() => {
     if (settings) {
@@ -899,11 +933,29 @@ export default function AdminDashboard({
                       <span className="text-sm font-semibold text-slate-900">{req.displayName}</span>
                       <span className="text-xs text-slate-500">@{req.username}</span>
                       <span className="text-xs font-mono text-slate-500">ID: {req.chatId}</span>
+                      {req.hasProof ? (
+                        <button
+                          type="button"
+                          onClick={() => void openProofModal(req)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <ImageIcon className="w-3 h-3" />
+                          View Screenshot
+                        </button>
+                      ) : (
+                        <span className="text-xs text-amber-700 font-medium">No screenshot</span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 mt-1 tabular-nums">
                       Current balance: <span className="font-semibold text-slate-800">{reqUser?.points ?? 0} pts</span>
                       <span className="mx-1.5" aria-hidden="true">·</span>
-                      Requested {formatRelativeTime(req.createdAt)}
+                      Requested {formatRelativeTime(req.proofSubmittedAt || req.createdAt)}
+                      {req.proofCaption ? (
+                        <>
+                          <span className="mx-1.5" aria-hidden="true">·</span>
+                          <span className="text-slate-700">Note: {req.proofCaption}</span>
+                        </>
+                      ) : null}
                     </p>
                   </div>
 
@@ -1349,6 +1401,87 @@ export default function AdminDashboard({
           </div>
         )}
       </section>
+
+      {/* Transfer Screenshot Modal */}
+      {proofModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={closeProofModal}
+        >
+          <div
+            className="bg-white rounded-xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+              <div className="min-w-0">
+                <h4 className="text-sm font-semibold text-slate-900 truncate">
+                  Payment Transfer Screenshot — {proofModal.req.displayName}
+                </h4>
+                <p className="text-xs text-slate-500 font-mono">
+                  @{proofModal.req.username} · ID: {proofModal.req.chatId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeProofModal}
+                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
+                aria-label="Close screenshot preview"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 flex flex-col items-center justify-center bg-slate-50 min-h-[260px]">
+              {proofModal.loading ? (
+                <p className="text-sm text-slate-500">Loading screenshot...</p>
+              ) : proofModal.imageUrl ? (
+                <img
+                  src={proofModal.imageUrl}
+                  alt={`Payment proof from ${proofModal.req.displayName}`}
+                  className="max-h-[60vh] w-auto rounded-lg border border-slate-200 bg-white object-contain"
+                />
+              ) : (
+                <p className="text-sm text-red-700">{proofModal.error || 'Screenshot unavailable.'}</p>
+              )}
+              {proofModal.req.proofCaption && (
+                <p className="text-xs text-slate-700 mt-3 bg-white border border-slate-200 rounded-md px-3 py-2 w-full">
+                  <span className="font-semibold">Note:</span> {proofModal.req.proofCaption}
+                </p>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 bg-white">
+              {[1, 2, 5, 10].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  disabled={busyKey === `req-${proofModal.req.id}`}
+                  onClick={() => {
+                    const target = proofModal.req;
+                    closeProofModal();
+                    void handleResolve(target, 'approve', amt);
+                  }}
+                  className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                >
+                  <Check className="w-3 h-3" />+{amt} pt{amt === 1 ? '' : 's'}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={busyKey === `req-${proofModal.req.id}`}
+                onClick={() => {
+                  const target = proofModal.req;
+                  closeProofModal();
+                  void handleResolve(target, 'dismiss');
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

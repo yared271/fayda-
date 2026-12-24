@@ -245,6 +245,21 @@ export default function App() {
   const activeNav = NAV_ITEMS.find((n) => n.key === activeTab) || NAV_ITEMS[0];
   const adminAuthenticated = Boolean(adminToken);
 
+  const handleFetchProof = async (requestId: string): Promise<string | null> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return null;
+    }
+    const res = await fetch(`/api/admin/point-requests/${encodeURIComponent(requestId)}/proof`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const blob = await res.blob();
+    return URL.createObjectURL(blob);
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
       {/* Sidebar */}
@@ -355,6 +370,7 @@ export default function App() {
               onBroadcastNews={handleBroadcastNews}
               onResolveRequest={handleResolveRequest}
               onSaveSettings={handleSaveSettings}
+              onFetchProof={handleFetchProof}
             />
           )}
 

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export type BotLanguage = 'en' | 'am';
+export type BotLanguage = 'en' | 'am' | 'om';
 
 export interface BotUser {
   chatId: string;
@@ -37,6 +37,11 @@ export interface PointRequest {
   displayName: string;
   status: 'pending' | 'approved' | 'dismissed';
   pointsAdded?: number;
+  proofFileId?: string;
+  proofImageName?: string;
+  proofMimeType?: string;
+  proofCaption?: string;
+  proofSubmittedAt?: string;
   createdAt: string;
   resolvedAt?: string;
 }
@@ -83,6 +88,7 @@ export interface StoreState {
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
 export const PDF_DIR = path.resolve(DATA_DIR, 'pdfs');
+export const PROOFS_DIR = path.resolve(DATA_DIR, 'proofs');
 const STORE_PATH = path.resolve(DATA_DIR, 'bot-store.json');
 const BONUS_LEDGER_PATH = path.resolve(DATA_DIR, 'claimed-bonus-ids.json');
 const DEFAULT_PDF_PRICE_ETB = 15;
@@ -94,6 +100,9 @@ function ensureDirs(): void {
   }
   if (!fs.existsSync(PDF_DIR)) {
     fs.mkdirSync(PDF_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(PROOFS_DIR)) {
+    fs.mkdirSync(PROOFS_DIR, { recursive: true });
   }
 }
 
@@ -174,7 +183,7 @@ function normalizeUserPoints(user: Partial<BotUser> & Pick<BotUser, 'chatId'>): 
     chatId: user.chatId,
     username: user.username || `user_${user.chatId}`,
     displayName: user.displayName || `Chat ${user.chatId}`,
-    language: user.language === 'am' ? 'am' : 'en',
+    language: user.language === 'am' ? 'am' : user.language === 'om' ? 'om' : 'en',
     points,
     balanceEtb: points * pdfPriceEtb,
     downloadsUsed: typeof user.downloadsUsed === 'number' && Number.isFinite(user.downloadsUsed) ? user.downloadsUsed : 0,
