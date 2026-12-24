@@ -40,9 +40,41 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
+function cleanEnvValue(raw: string, varName: string): string {
+  let val = raw.trim();
+  // Strip accidental "VAR_NAME=" prefix pasted into Render/Secrets value field
+  const prefixRe = new RegExp(`^${varName}\\s*=\\s*`, 'i');
+  val = val.replace(prefixRe, '').trim();
+  // Strip accidental surrounding single or double quotes
+  if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function cleanApiKey(raw: string): string {
+  let key = cleanEnvValue(raw, 'FAYDA_API_KEY');
+  key = key.replace(/^bearer\s+/i, '').trim();
+  return key;
+}
+
 function parseAndValidateUrl(rawUrl: string): URL {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  const parsed = new URL(trimmed);
+  let trimmed = cleanEnvValue(rawUrl, 'FAYDA_API_BASE_URL').replace(/\/+$/, '');
+  if (!trimmed) {
+    throw new Error('FAYDA_API_BASE_URL is empty. Set it to http://host:port in Environment Variables.');
+  }
+  // If user omitted http:// (e.g. "185.209.228.138:4000"), assume http://
+  if (!/^https?:\/\//i.test(trimmed) && /^[a-z0-9.-]+(?::\d+)?(?:\/.*)?$/i.test(trimmed)) {
+    trimmed = `http://${trimmed}`;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      'FAYDA_API_BASE_URL is invalid. Use only the base URL (for example: http://185.209.228.138:4000) with no extra text or spaces.'
+    );
+  }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     throw new Error('FAYDA_API_BASE_URL must use https:// or http://');
   }
@@ -51,12 +83,16 @@ function parseAndValidateUrl(rawUrl: string): URL {
       `FAYDA_API_BASE_URL host "${parsed.hostname}" is a local/private address and cannot be reached from this server. Use a publicly reachable URL.`
     );
   }
+  // Normalize accidental trailing /api/v1 or /api/v1/otp paths down to base origin
+  parsed.pathname = parsed.pathname.replace(/\/api\/v1(?:\/(?:otp|pdf|balance))?\/?$/i, '');
+  parsed.search = '';
+  parsed.hash = '';
   return parsed;
 }
 
 export function getFaydaConfigStatus(): FaydaConfigStatus {
-  const rawBaseUrl = process.env.FAYDA_API_BASE_URL?.trim() || '';
-  const rawApiKey = process.env.FAYDA_API_KEY?.trim() || '';
+  const rawBaseUrl = cleanEnvValue(process.env.FAYDA_API_BASE_URL || '', 'FAYDA_API_BASE_URL');
+  const rawApiKey = cleanApiKey(process.env.FAYDA_API_KEY || '');
 
   let apiBaseUrlHost: string | null = null;
   let configError: string | null = null;
@@ -91,8 +127,8 @@ export function validateFanOrFin(raw: string): { valid: boolean; digits: string;
 }
 
 function requireConfiguredApi(): { baseUrl: URL; apiKey: string } {
-  const rawBaseUrl = process.env.FAYDA_API_BASE_URL?.trim() || '';
-  const apiKey = process.env.FAYDA_API_KEY?.trim() || '';
+  const rawBaseUrl = cleanEnvValue(process.env.FAYDA_API_BASE_URL || '', 'FAYDA_API_BASE_URL');
+  const apiKey = cleanApiKey(process.env.FAYDA_API_KEY || '');
   if (!rawBaseUrl || !apiKey) {
     throw new Error(
       'FAYDA_API_BASE_URL and FAYDA_API_KEY must be configured in Settings -> Secrets.'
