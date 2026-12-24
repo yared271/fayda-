@@ -110,6 +110,84 @@ export default function App() {
     return { ok: true, notified: data.notified };
   };
 
+  const handleAddUser = async (payload: {
+    chatId: string;
+    points: number;
+    displayName?: string;
+  }): Promise<{ ok: boolean; error?: string; created?: boolean; notified?: boolean }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      created?: boolean;
+      notified?: boolean;
+    };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not register user.' };
+    }
+    await fetchAdminOverview();
+    return { ok: true, created: data.created, notified: data.notified };
+  };
+
+  const handleRemoveUser = async (chatId: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(chatId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not remove user.' };
+    }
+    await fetchAdminOverview();
+    return { ok: true };
+  };
+
+  const handleBroadcastNews = async (
+    message: string
+  ): Promise<{ ok: boolean; error?: string; sentCount?: number; totalTargets?: number; failedCount?: number }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch('/api/admin/broadcast', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ message }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      sentCount?: number;
+      totalTargets?: number;
+      failedCount?: number;
+    };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not send news broadcast.' };
+    }
+    return {
+      ok: true,
+      sentCount: data.sentCount,
+      totalTargets: data.totalTargets,
+      failedCount: data.failedCount,
+    };
+  };
+
   const handleResolveRequest = async (
     requestId: string,
     action: 'approve' | 'dismiss',
@@ -129,7 +207,7 @@ export default function App() {
     });
     const data = (await res.json().catch(() => ({}))) as { error?: string; notified?: boolean };
     if (!res.ok) {
-      return { ok: false, error: data.error || 'Could not resolve request.' };
+      return { ok: false, error: data.error || 'Could not resolve point request.' };
     }
     await fetchAdminOverview();
     return { ok: true, notified: data.notified };
@@ -150,12 +228,9 @@ export default function App() {
       },
       body: JSON.stringify(nextSettings),
     });
-    const data = (await res.json().catch(() => ({}))) as { error?: string; settings?: StoreSettings };
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
     if (!res.ok) {
-      return { ok: false, error: data.error || 'Could not save policy.' };
-    }
-    if (data.settings) {
-      setSettings(data.settings);
+      return { ok: false, error: data.error || 'Could not save bot settings.' };
     }
     await fetchAdminOverview();
     return { ok: true };
@@ -194,11 +269,6 @@ export default function App() {
                     <Icon className="w-4 h-4 shrink-0" />
                     <span>{item.label}</span>
                   </span>
-                  {item.key === 'dashboard' && adminAuthenticated && (stats?.pendingRequests ?? 0) > 0 && (
-                    <span className="text-xs font-mono tabular-nums font-semibold text-amber-700">
-                      {stats?.pendingRequests}
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -271,6 +341,9 @@ export default function App() {
               onRequireAuth={() => setAuthModalOpen(true)}
               onRefresh={fetchAdminOverview}
               onAdjustPoints={handleAdjustPoints}
+              onAddUser={handleAddUser}
+              onRemoveUser={handleRemoveUser}
+              onBroadcastNews={handleBroadcastNews}
               onResolveRequest={handleResolveRequest}
               onSaveSettings={handleSaveSettings}
             />

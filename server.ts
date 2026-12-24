@@ -14,10 +14,14 @@ import {
   isAdminChatId,
   loadStore,
   maskFan,
+  registerUserByAdmin,
+  removeUserByAdmin,
   saveStore,
   verifySecret,
 } from './server/store.ts';
 import {
+  addOrRegisterUserAndNotify,
+  broadcastNewsToUsers,
   fetchBotIdentity,
   formatAccountSummary,
   getTelegramRuntimeStatus,
@@ -245,7 +249,7 @@ async function createApp(): Promise<void> {
       });
       res.status(result.ok ? 200 : 400).json(result);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Forgot FAN/FIN request failed.' });
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Forgot FAN request failed.' });
     }
   });
 
@@ -305,7 +309,7 @@ async function createApp(): Promise<void> {
           messages: [
             user.language === 'am'
               ? '📖 *አጠቃቀም*\n1. 16-አሃዝ FAN ቁጥርዎን ይላኩ\n2. በስልክዎ የደረሰውን 6-አሃዝ OTP ያስገቡ\n3. የeFayda PDF ፋይልዎን ያውርዱ።'
-              : '📖 *How to use*\n1. Send a 16-digit FAN (or 12-digit FIN)\n2. Enter the 6-digit OTP received on your phone\n3. Download or preview your eFayda PDF.',
+              : '📖 *How to use*\n1. Send a 16-digit FAN number\n2. Enter the 6-digit OTP received on your phone\n3. Download or preview your eFayda PDF.',
           ],
         });
         return;
@@ -315,25 +319,42 @@ async function createApp(): Promise<void> {
           ok: true,
           messages: [
             user.language === 'am'
-              ? '🔎 *FAN / FIN ረሳሁ*\n\nየተመዘገቡበትን ስልክ ቁጥር ብቻ ያስገቡ (ለምሳሌ፡ `0911223344` ወይም `0711223344`)።'
-              : '🔎 *Forgot FAN / FIN*\n\nEnter your registered Ethiopian phone number only (for example: `0911223344` or `0711223344`).',
+              ? '🔎 *FAN ረሳሁ*\n\nየተመዘገቡበትን ስልክ ቁጥር ብቻ ያስገቡ (ለምሳሌ፡ `0911223344` ወይም `0711223344`)።'
+              : '🔎 *Forgot FAN*\n\nEnter your registered Ethiopian phone number only (for example: `0911223344` or `0711223344`).',
           ],
         });
         return;
       }
       case 'my_id': {
-        res.json({ ok: true, messages: [`🆔 Your Chat ID is \`${chatId}\``] });
+        res.json({ ok: true, messages: [`🆔 Your User ID is \`${chatId}\``] });
         return;
       }
       case 'buy_points': {
-        createPointRequest(user);
+        if (isAdminChatId(chatId)) {
+          res.json({
+            ok: true,
+            messages: [
+              user.language === 'am'
+                ? '👑 *አድሚን ነዎት!* — ፖይንትዎ *♾️ Unlimited* ስለሆነ መግዛት አያስፈልግዎትም።'
+                : '👑 *Admin Account* — Your points are *♾️ Unlimited*.',
+            ],
+          });
+          return;
+        }
+        const { request } = createPointRequest(user);
         const contact = store.settings.adminContact.trim();
+        const contactLine = contact
+          ? user.language === 'am'
+            ? `\n📞 የአድሚን አድራሻ: *${contact}*`
+            : `\n📞 Admin contact: *${contact}*`
+          : '';
         res.json({
           ok: true,
+          request,
           messages: [
-            contact
-              ? `📩 Point request sent to the admin. Contact: *${contact}* (Chat ID: \`${chatId}\`).`
-              : `📩 Point request sent to the admin dashboard (Chat ID: \`${chatId}\`). Approve it in your Admin Dashboard to add points.`,
+            user.language === 'am'
+              ? `💳 *ፖይንት ለመግዛት / ለመጠየቅ*\n\n• የእርስዎ Chat ID: \`${chatId}\`\n• ቀሪ ፖይንት: *${user.points}*${contactLine}\n\n✅ ጥያቄዎ ወደ አድሚን ዳሽቦርድ ተልኳል — አድሚኑ ሲያጸድቀው ፖይንትዎ ይጨምራል።`
+              : `💳 *Buy / Request Points*\n\n• Your Chat ID: \`${chatId}\`\n• Current Balance: *${user.points} pt${user.points === 1 ? '' : 's'}*${contactLine}\n\n✅ Your top-up request was queued in the Admin Dashboard.`,
           ],
         });
         return;
@@ -464,6 +485,57 @@ async function createApp(): Promise<void> {
     }
   });
 
+  app.post('/api/admin/users', requireAdmin, async (req, res) => {
+    const rawChatId = typeof req.body?.chatId === 'string' ? req.body.chatId.trim() : '';
+    if (!/^-?\d{5,20}$/.test(rawChatId)) {
+      res.status(400).json({ error: 'Provide a valid numeric Telegram User ID (e.g. 123456789).' });
+      return;
+    }
+    const rawPoints = req.body?.points !== undefined ? Math.floor(Number(req.body.points)) : 0;
+    if (!Number.isFinite(rawPoints) || rawPoints < 0 || rawPoints > 10000) {
+      res.status(400).json({ error: 'Starting points must be between 0 and 10000.' });
+      return;
+    }
+    const displayName =
+      typeof req.body?.displayName === 'string' && req.body.displayName.trim()
+        ? req.body.displayName.trim().slice(0, 64)
+        : undefined;
+    const result = await addOrRegisterUserAndNotify(
+      rawChatId,
+      rawPoints,
+      displayName ? { displayName } : undefined
+    );
+    res.json(result);
+  });
+
+  app.delete('/api/admin/users/:chatId', requireAdmin, (req, res) => {
+    const chatId = req.params.chatId;
+    if (!/^[a-zA-Z0-9_-]{3,40}$/.test(chatId)) {
+      res.status(400).json({ error: 'Invalid chatId.' });
+      return;
+    }
+    const removed = removeUserByAdmin(chatId);
+    if (!removed) {
+      res.status(404).json({ error: 'User not found or cannot be deleted.' });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/broadcast', requireAdmin, async (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    if (!message || message.length > 3500) {
+      res.status(400).json({ error: 'Provide a news message between 1 and 3500 characters.' });
+      return;
+    }
+    if (!isTelegramConfigured()) {
+      res.status(400).json({ error: 'Telegram bot token is not configured.' });
+      return;
+    }
+    const result = await broadcastNewsToUsers({ text: message });
+    res.json(result);
+  });
+
   app.post('/api/admin/users/:chatId/points', requireAdmin, async (req, res) => {
     const chatId = req.params.chatId;
     if (!/^[a-zA-Z0-9_-]{3,40}$/.test(chatId)) {
@@ -478,7 +550,7 @@ async function createApp(): Promise<void> {
     }
 
     const store = loadStore();
-    const user = getOrCreateUser(chatId);
+    const user = store.users[chatId] || registerUserByAdmin(chatId, 0).user;
     let addedAmount = 0;
 
     if (hasSet) {
@@ -512,8 +584,8 @@ async function createApp(): Promise<void> {
         await sendTelegramMessage(
           chatId,
           user.language === 'am'
-            ? `🎉 *+${addedAmount} ፖይንት ተጨምሮልዎታል!*\nቀሪ ፖይንት: *${user.points}*\n\nለመቀጠል 16-አሃዝ FAN ወይም 12-አሃዝ FIN ቁጥርዎን ይላኩ።`
-            : `🎉 *+${addedAmount} point${addedAmount === 1 ? '' : 's'} added to your account!*\nNew balance: *${user.points} point${user.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN or 12-digit FIN to continue.`
+            ? `🎉 *+${addedAmount} ፖይንት ተጨምሮልዎታል!*\nቀሪ ፖይንት: *${user.points}*\n\nለመቀጠል 16-አሃዝ FAN ቁጥርዎን ይላኩ።`
+            : `🎉 *+${addedAmount} point${addedAmount === 1 ? '' : 's'} added to your account!*\nNew balance: *${user.points} point${user.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN to continue.`
         );
         notified = true;
       } catch {
@@ -569,8 +641,8 @@ async function createApp(): Promise<void> {
           await sendTelegramMessage(
             request.chatId,
             user.language === 'am'
-              ? `✅ *የፖይንት ጥያቄዎ ጸድቋል!*\n+${addPoints} ፖይንት ተጨምሯል · ቀሪ ፖይንት: *${user.points}*\n\nለመቀጠል 16-አሃዝ FAN ወይም 12-አሃዝ FIN ቁጥርዎን ይላኩ።`
-              : `✅ *Your points request was approved!*\n+${addPoints} point${addPoints === 1 ? '' : 's'} added · Balance: *${user.points} point${user.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN or 12-digit FIN to continue.`
+              ? `✅ *የፖይንት ጥያቄዎ ጸድቋል!*\n+${addPoints} ፖይንት ተጨምሯል · ቀሪ ፖይንት: *${user.points}*\n\nለመቀጠል 16-አሃዝ FAN ቁጥርዎን ይላኩ።`
+              : `✅ *Your points request was approved!*\n+${addPoints} point${addPoints === 1 ? '' : 's'} added · Balance: *${user.points} point${user.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN to continue.`
           );
           notified = true;
         } catch {

@@ -102,7 +102,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
   };
 
   const runAction = async (
-    action: 'dashboard' | 'language' | 'help' | 'my_id' | 'buy_points' | 'forgot_fan' | 'resend_otp' | 'cancel_otp',
+    action: 'dashboard' | 'language' | 'help' | 'buy_points' | 'forgot_fan' | 'resend_otp' | 'cancel_otp',
     userLabel?: string
   ) => {
     if (busy) return;
@@ -147,7 +147,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
     }
     appendBubble({ sender: 'user', text });
 
-    const cleanDigits = text.replace(/\s+/g, '');
+    const cleanDigits = text.replace(/[\s-]+/g, '');
     if (/^\d{4,8}$/.test(cleanDigits)) {
       setBusy(true);
       appendBubble({ sender: 'bot', text: 'Verifying OTP...' });
@@ -190,7 +190,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
       return;
     }
 
-    if (/^\d{12}$/.test(cleanDigits) || /^\d{16}$/.test(cleanDigits)) {
+    if (/^\d{16}$/.test(cleanDigits)) {
       setBusy(true);
       appendBubble({ sender: 'bot', text: 'Sending OTP... please wait.' });
       try {
@@ -235,7 +235,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
         const data = (await res.json()) as { message?: string };
         appendBubble({
           sender: 'bot',
-          text: data.message || 'Unable to process Forgot FAN/FIN request.',
+          text: data.message || 'Unable to process Forgot FAN request.',
         });
       } finally {
         setBusy(false);
@@ -245,7 +245,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
 
     appendBubble({
       sender: 'bot',
-      text: 'Send a 16-digit *FAN* or 12-digit *FIN* to call `POST /api/v1/otp`, a 6-digit OTP, or a phone number (`09...`) for Forgot FAN/FIN.',
+      text: 'Send a 16-digit *FAN* number to call `POST /api/v1/otp`, a 6-digit OTP, or a phone number (`09...`) for Forgot FAN.',
     });
   };
 
@@ -380,7 +380,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              placeholder="Enter 16-digit FAN, 12-digit FIN, or 6-digit OTP..."
+              placeholder="Enter 16-digit FAN or 6-digit OTP..."
               className="flex-1 min-w-0 px-3.5 py-2.5 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600 focus:border-transparent"
             />
             <button
@@ -397,10 +397,10 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
             <button
               type="button"
               disabled={busy}
-              onClick={() => void runAction('forgot_fan', 'Forgot FAN / FIN')}
+              onClick={() => void runAction('forgot_fan', 'Forgot FAN')}
               className="px-2.5 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-md transition-colors truncate cursor-pointer"
             >
-              Forgot FAN / FIN
+              Forgot FAN
             </button>
             <button
               type="button"
@@ -413,10 +413,10 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
             <button
               type="button"
               disabled={busy}
-              onClick={() => void runAction('buy_points', 'Request Points')}
+              onClick={() => void runAction('buy_points', 'Buy Points')}
               className="px-2.5 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors truncate cursor-pointer"
             >
-              Request Points
+              Buy Points
             </button>
             <button
               type="button"
@@ -462,7 +462,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
           {pending ? (
             <div className="p-4 rounded-lg border border-slate-200 bg-slate-50 space-y-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500">FAN / FIN</span>
+                <span className="text-slate-500">FAN</span>
                 <span className="font-mono tabular-nums text-slate-900 font-medium">{pending.fanMasked}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
@@ -490,7 +490,7 @@ export default function BotSimulator({ faydaStatus, onPdfGenerated }: BotSimulat
             <div className="py-6 px-4 text-center rounded-lg border border-dashed border-slate-200 bg-slate-50">
               <p className="text-sm text-slate-600">No active OTP session</p>
               <p className="text-xs text-slate-500 mt-1">
-                Send a 16-digit FAN or 12-digit FIN on the left to invoke <span className="font-mono">POST /api/v1/otp</span>.
+                Send a 16-digit FAN on the left to invoke <span className="font-mono">POST /api/v1/otp</span>.
               </p>
             </div>
           )}

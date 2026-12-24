@@ -82,13 +82,10 @@ export function getFaydaConfigStatus(): FaydaConfigStatus {
   };
 }
 
-export function validateFanOrFin(raw: string): { valid: boolean; digits: string; kind: 'FAN' | 'FIN' | null } {
-  const digits = raw.replace(/\s+/g, '');
+export function validateFanOrFin(raw: string): { valid: boolean; digits: string; kind: 'FAN' | null } {
+  const digits = raw.replace(/[\s-]+/g, '');
   if (/^\d{16}$/.test(digits)) {
     return { valid: true, digits, kind: 'FAN' };
-  }
-  if (/^\d{12}$/.test(digits)) {
-    return { valid: true, digits, kind: 'FIN' };
   }
   return { valid: false, digits, kind: null };
 }
@@ -162,12 +159,12 @@ export async function requestForgotFanByPhone(phone: string): Promise<{
   });
 
   if (!res.ok) {
-    throw new Error(await parseErrorMessage(res, 'Forgot FAN/FIN request failed'));
+    throw new Error(await parseErrorMessage(res, 'Forgot FAN request failed'));
   }
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   const msg =
     extractStringField(data, ['message', 'msg', 'status', 'detail']) ||
-    `FAN/FIN recovery request sent to ${phone}.`;
+    `FAN recovery request sent to ${phone}.`;
   return { configured: true, ok: true, message: msg };
 }
 
@@ -497,8 +494,19 @@ function decodeHexWithCMap(hex: string, cmap: ParsedPdfCMap | null): string {
 
 function inflatePdfStream(obj: ParsedPdfObject | undefined): string | null {
   if (!obj || !obj.raw) return null;
-  if (obj.raw.length > 2_000_000) return null;
-  if (obj.dict.includes('/Subtype /Image') || obj.dict.includes('/Subtype/Image')) return null;
+  if (obj.raw.length > 512_000) return null;
+  if (
+    obj.dict.includes('/Subtype /Image') ||
+    obj.dict.includes('/Subtype/Image') ||
+    obj.dict.includes('/Length1') ||
+    obj.dict.includes('/Subtype /Type1C') ||
+    obj.dict.includes('/Subtype/Type1C') ||
+    obj.dict.includes('/Subtype /CIDFontType0C') ||
+    obj.dict.includes('/Subtype/CIDFontType0C') ||
+    obj.dict.includes('/Metadata')
+  ) {
+    return null;
+  }
   if (obj.dict.includes('/FlateDecode')) {
     try {
       return zlib.inflateSync(obj.raw).toString('latin1');

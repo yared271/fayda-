@@ -238,13 +238,106 @@ export function loadStore(): StoreState {
   }
 }
 
-export function saveStore(state: StoreState): void {
+export function saveStore(state: StoreState, syncBonusLedger = false): void {
   ensureDirs();
   cachedState = state;
   const tmpPath = `${STORE_PATH}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf-8');
   fs.renameSync(tmpPath, STORE_PATH);
-  writeBonusLedgerFile(state.claimedStarterBonusIds);
+  if (syncBonusLedger) {
+    writeBonusLedgerFile(state.claimedStarterBonusIds);
+  }
+}
+
+export function getRegisteredUser(
+  chatId: string,
+  meta?: { username?: string; displayName?: string }
+): BotUser | null {
+  const store = loadStore();
+  const existing = store.users[chatId];
+  if (existing) {
+    let changed = false;
+    if (meta?.username && existing.username !== meta.username) {
+      existing.username = meta.username;
+      changed = true;
+    }
+    if (meta?.displayName && existing.displayName !== meta.displayName) {
+      existing.displayName = meta.displayName;
+      changed = true;
+    }
+    if (changed) {
+      existing.updatedAt = new Date().toISOString();
+      saveStore(store);
+    }
+    return existing;
+  }
+  if (isAdminChatId(chatId) || chatId === 'web-console') {
+    return getOrCreateUser(chatId, meta);
+  }
+  return null;
+}
+
+export function registerUserByAdmin(
+  chatId: string,
+  initialPoints = 0,
+  meta?: { username?: string; displayName?: string }
+): { user: BotUser; created: boolean } {
+  const store = loadStore();
+  const existing = store.users[chatId];
+  const now = new Date().toISOString();
+  if (existing) {
+    let changed = false;
+    if (meta?.username && existing.username !== meta.username) {
+      existing.username = meta.username;
+      changed = true;
+    }
+    if (meta?.displayName && existing.displayName !== meta.displayName) {
+      existing.displayName = meta.displayName;
+      changed = true;
+    }
+    if (changed) {
+      existing.updatedAt = now;
+      saveStore(store);
+    }
+    return { user: existing, created: false };
+  }
+
+  const safePoints = Math.max(0, Math.min(10000, Math.floor(initialPoints)));
+  const user: BotUser = {
+    chatId,
+    username: meta?.username || `user_${chatId}`,
+    displayName: meta?.displayName || `User ${chatId}`,
+    language: 'en',
+    points: safePoints,
+    balanceEtb: safePoints * DEFAULT_PDF_PRICE_ETB,
+    downloadsUsed: 0,
+    pdfPriceEtb: DEFAULT_PDF_PRICE_ETB,
+    lastFan: null,
+    verifiedFans: [],
+    starterBonusClaimed: true,
+    updatedAt: now,
+  };
+  store.users[chatId] = user;
+  store.claimedStarterBonusIds[chatId] = store.claimedStarterBonusIds[chatId] || {
+    claimedAt: now,
+    pointsGranted: safePoints,
+  };
+  saveStore(store, true);
+  return { user, created: true };
+}
+
+export function removeUserByAdmin(chatId: string): boolean {
+  if (chatId === 'web-console' || isAdminChatId(chatId)) {
+    return false;
+  }
+  const store = loadStore();
+  if (!store.users[chatId]) {
+    return false;
+  }
+  delete store.users[chatId];
+  delete store.otpSessions[chatId];
+  saveStore(store);
+  return true;
 }
 
 export function getOrCreateUser(
@@ -254,11 +347,18 @@ export function getOrCreateUser(
   const store = loadStore();
   const existing = store.users[chatId];
   if (existing) {
+    let changed = false;
     if (meta?.username && existing.username !== meta.username) {
       existing.username = meta.username;
+      changed = true;
     }
     if (meta?.displayName && existing.displayName !== meta.displayName) {
       existing.displayName = meta.displayName;
+      changed = true;
+    }
+    if (changed) {
+      existing.updatedAt = new Date().toISOString();
+      saveStore(store);
     }
     return existing;
   }
@@ -290,7 +390,7 @@ export function getOrCreateUser(
     updatedAt: now,
   };
   store.users[chatId] = user;
-  saveStore(store);
+  saveStore(store, !alreadyClaimed);
   return user;
 }
 

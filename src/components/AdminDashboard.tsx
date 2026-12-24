@@ -2,10 +2,14 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Lock,
+  Megaphone,
   Minus,
   Plus,
   RefreshCw,
+  Save,
   Search,
+  Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import type { AdminStats, BotUser, PointRequest, StoreSettings } from '../types';
@@ -24,12 +28,23 @@ interface AdminDashboardProps {
     chatId: string,
     options: { deltaPoints?: number; setPoints?: number; notifyUser?: boolean }
   ) => Promise<{ ok: boolean; error?: string; notified?: boolean }>;
+  onAddUser: (payload: {
+    chatId: string;
+    points: number;
+    displayName?: string;
+  }) => Promise<{ ok: boolean; error?: string; created?: boolean; notified?: boolean }>;
+  onRemoveUser: (chatId: string) => Promise<{ ok: boolean; error?: string }>;
+  onBroadcastNews: (
+    message: string
+  ) => Promise<{ ok: boolean; error?: string; sentCount?: number; totalTargets?: number; failedCount?: number }>;
   onResolveRequest: (
     requestId: string,
     action: 'approve' | 'dismiss',
     pointsToAdd?: number
   ) => Promise<{ ok: boolean; error?: string; notified?: boolean }>;
-  onSaveSettings: (settings: StoreSettings) => Promise<{ ok: boolean; error?: string }>;
+  onSaveSettings: (
+    settings: StoreSettings
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 type UserFilter = 'all' | 'zero' | 'active' | 'requested';
@@ -56,6 +71,9 @@ export default function AdminDashboard({
   onRequireAuth,
   onRefresh,
   onAdjustPoints,
+  onAddUser,
+  onRemoveUser,
+  onBroadcastNews,
   onResolveRequest,
   onSaveSettings,
 }: AdminDashboardProps) {
@@ -64,16 +82,23 @@ export default function AdminDashboard({
   const [notifyOnAdd, setNotifyOnAdd] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
-  const [starterDraft, setStarterDraft] = useState('2');
-  const [contactDraft, setContactDraft] = useState('');
-  const [customReqAmounts, setCustomReqAmounts] = useState<Record<string, string>>({});
+
+  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 2));
+  const [contactInput, setContactInput] = useState(settings?.adminContact ?? '');
+
+  const [newUserId, setNewUserId] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [newUserPoints, setNewUserPoints] = useState('2');
+
+  const [newsText, setNewsText] = useState('');
   const [customUserChatId, setCustomUserChatId] = useState<string | null>(null);
   const [customUserAmount, setCustomUserAmount] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     if (settings) {
-      setStarterDraft(String(settings.starterPoints));
-      setContactDraft(settings.adminContact);
+      setStarterInput(String(settings.starterPoints));
+      setContactInput(settings.adminContact);
     }
   }, [settings]);
 
@@ -83,18 +108,18 @@ export default function AdminDashboard({
         <div className="w-12 h-12 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto mb-5">
           <Lock className="w-5 h-5" />
         </div>
-        <h2 className="text-xl font-semibold text-slate-900">Admin Points Dashboard</h2>
+        <h2 className="text-xl font-semibold text-slate-900">Admin Dashboard</h2>
         <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-          Private operator workspace. Sign in to view Telegram users, approve point requests, configure new-user starter points, and add points directly to accounts.
+          Private operator workspace. New Telegram users auto-join with a one-time 2-point starter bonus, while you approve Buy Points requests, manage balances, and broadcast news to all users.
         </p>
         <div className="mt-6 grid grid-cols-3 gap-4 border-t border-slate-200 pt-6 text-left">
           <div>
-            <p className="text-xs text-slate-500">New User Bonus</p>
-            <p className="text-sm font-semibold text-slate-900 tabular-nums mt-0.5">2 Points</p>
+            <p className="text-xs text-slate-500">Starter Bonus</p>
+            <p className="text-sm font-semibold text-slate-900 mt-0.5">2 pts (Once)</p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Cost per PDF</p>
-            <p className="text-sm font-semibold text-slate-900 tabular-nums mt-0.5">1 Point</p>
+            <p className="text-xs text-slate-500">Admin Account</p>
+            <p className="text-sm font-semibold text-teal-700 mt-0.5">Unlimited</p>
           </div>
           <div>
             <p className="text-xs text-slate-500">Re-downloads</p>
@@ -114,7 +139,6 @@ export default function AdminDashboard({
 
   const pendingRequests = pointRequests.filter((r) => r.status === 'pending');
   const pendingChatIds = new Set(pendingRequests.map((r) => r.chatId));
-  const recentResolved = pointRequests.filter((r) => r.status !== 'pending').slice(0, 6);
 
   const filteredUsers = users.filter((u) => {
     if (filter === 'zero' && (u.isAdmin || u.points > 0)) return false;
@@ -132,26 +156,115 @@ export default function AdminDashboard({
 
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
-    const parsedStarter = Math.floor(Number(starterDraft));
+    const parsedStarter = Number(starterInput);
     if (!Number.isFinite(parsedStarter) || parsedStarter < 0 || parsedStarter > 1000) {
-      setFeedback({ kind: 'err', text: 'Starter points must be between 0 and 1000.' });
+      setFeedback({ kind: 'err', text: 'Starter bonus must be between 0 and 1000 points.' });
       return;
     }
-    setBusyKey('policy');
+    setBusyKey('settings');
     setFeedback(null);
     try {
       const res = await onSaveSettings({
-        starterPoints: parsedStarter,
-        adminContact: contactDraft.trim(),
+        starterPoints: Math.floor(parsedStarter),
+        adminContact: contactInput.trim(),
       });
-      setFeedback(
-        res.ok
-          ? {
-              kind: 'ok',
-              text: `Policy saved. New users now receive ${parsedStarter} starter point${parsedStarter === 1 ? '' : 's'}.`,
-            }
-          : { kind: 'err', text: res.error || 'Could not save settings.' }
-      );
+      if (res.ok) {
+        setFeedback({
+          kind: 'ok',
+          text: `Saved: new users get ${Math.floor(parsedStarter)} starter point(s) once (exact balance preserved if they leave and restart).`,
+        });
+      } else {
+        setFeedback({ kind: 'err', text: res.error || 'Could not save settings.' });
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleResolve = async (req: PointRequest, action: 'approve' | 'dismiss', pointsToAdd?: number) => {
+    setBusyKey(`req-${req.id}`);
+    setFeedback(null);
+    try {
+      const res = await onResolveRequest(req.id, action, pointsToAdd);
+      if (res.ok) {
+        setFeedback({
+          kind: 'ok',
+          text:
+            action === 'approve'
+              ? `Added +${pointsToAdd} point${pointsToAdd === 1 ? '' : 's'} for ${req.displayName}${res.notified ? ' and notified them on Telegram' : ''}.`
+              : `Dismissed request from ${req.displayName}.`,
+        });
+      } else {
+        setFeedback({ kind: 'err', text: res.error || 'Could not resolve request.' });
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleRegisterUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedId = newUserId.trim();
+    if (!/^-?\d{5,20}$/.test(trimmedId)) {
+      setFeedback({ kind: 'err', text: 'Enter a valid numeric Telegram User ID (e.g. 123456789).' });
+      return;
+    }
+    const parsedPoints = newUserPoints.trim() === '' ? 0 : Math.floor(Number(newUserPoints));
+    if (!Number.isFinite(parsedPoints) || parsedPoints < 0 || parsedPoints > 10000) {
+      setFeedback({ kind: 'err', text: 'Starting points must be between 0 and 10000.' });
+      return;
+    }
+
+    setBusyKey('add-user');
+    setFeedback(null);
+    try {
+      const res = await onAddUser({
+        chatId: trimmedId,
+        points: parsedPoints,
+        displayName: newUserName.trim() || undefined,
+      });
+      if (res.ok) {
+        setFeedback({
+          kind: 'ok',
+          text: res.created
+            ? `Added User ID ${trimmedId} with ${parsedPoints} point${parsedPoints === 1 ? '' : 's'}${res.notified ? ' (notified on Telegram)' : ''}.`
+            : `Updated existing User ID ${trimmedId}${parsedPoints > 0 ? ` (+${parsedPoints} pts added)` : ''}.`,
+        });
+        setNewUserId('');
+        setNewUserName('');
+      } else {
+        setFeedback({ kind: 'err', text: res.error || 'Could not add user.' });
+      }
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const msg = newsText.trim();
+    if (!msg) {
+      setFeedback({ kind: 'err', text: 'Write a news or announcement message first.' });
+      return;
+    }
+    setBusyKey('broadcast');
+    setFeedback(null);
+    try {
+      const res = await onBroadcastNews(msg);
+      if (res.ok) {
+        setFeedback({
+          kind: 'ok',
+          text:
+            (res.totalTargets ?? 0) === 0
+              ? 'No Telegram users in the bot yet.'
+              : `News delivered to ${res.sentCount ?? 0} of ${res.totalTargets ?? 0} user${(res.totalTargets ?? 0) === 1 ? '' : 's'}${res.failedCount ? ` (${res.failedCount} failed)` : ''}.`,
+        });
+        if ((res.sentCount ?? 0) > 0) {
+          setNewsText('');
+        }
+      } else {
+        setFeedback({ kind: 'err', text: res.error || 'Broadcast failed.' });
+      }
     } finally {
       setBusyKey(null);
     }
@@ -209,25 +322,16 @@ export default function AdminDashboard({
     }
   };
 
-  const handleRequestAction = async (
-    req: PointRequest,
-    action: 'approve' | 'dismiss',
-    pointsToAdd?: number
-  ) => {
-    setBusyKey(`req-${req.id}`);
+  const handleDeleteUser = async (user: BotUser) => {
+    setBusyKey(`user-${user.chatId}`);
     setFeedback(null);
     try {
-      const res = await onResolveRequest(req.id, action, pointsToAdd);
+      const res = await onRemoveUser(user.chatId);
       if (res.ok) {
-        setFeedback({
-          kind: 'ok',
-          text:
-            action === 'approve'
-              ? `Approved ${req.displayName} (+${pointsToAdd} points)${res.notified ? ' and notified on Telegram.' : '.'}`
-              : `Dismissed request from ${req.displayName}.`,
-        });
+        setConfirmDeleteId(null);
+        setFeedback({ kind: 'ok', text: `Removed user ${user.displayName} (${user.chatId}).` });
       } else {
-        setFeedback({ kind: 'err', text: res.error || 'Could not update request.' });
+        setFeedback({ kind: 'err', text: res.error || 'Could not remove user.' });
       }
     } finally {
       setBusyKey(null);
@@ -239,11 +343,11 @@ export default function AdminDashboard({
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900">Points &amp; Users Overview</h2>
+          <h2 className="text-lg font-semibold text-slate-900">Users, Point Requests &amp; News</h2>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            Starter bonus: {settings?.starterPoints ?? 2} points
+            Starter bonus: {settings?.starterPoints ?? 2} pts once per user
             <span className="mx-1.5" aria-hidden="true">·</span>
-            1 point per new PDF
+            Admin: Unlimited
             <span className="mx-1.5" aria-hidden="true">·</span>
             Re-downloads free
           </p>
@@ -267,13 +371,27 @@ export default function AdminDashboard({
           onClick={() => setFilter('all')}
           className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
         >
-          <p className="text-xs font-medium text-slate-500">Telegram Users</p>
+          <p className="text-xs font-medium text-slate-500">All Telegram Users</p>
           <p className="text-3xl font-semibold text-slate-900 tabular-nums mt-2">
             {stats?.totalUsers ?? 0}
           </p>
-          <p className="text-xs text-slate-500 tabular-nums mt-1.5">
-            {stats?.activeUsersWithPoints ?? 0} with points left
+          <p className="text-xs text-slate-500 mt-1.5">{stats?.activeUsersWithPoints ?? 0} active</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilter('requested')}
+          className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+        >
+          <p className="text-xs font-medium text-slate-500">Buy Points Requests</p>
+          <p
+            className={`text-3xl font-semibold tabular-nums mt-2 ${
+              pendingRequests.length > 0 ? 'text-amber-700' : 'text-slate-900'
+            }`}
+          >
+            {pendingRequests.length}
           </p>
+          <p className="text-xs text-slate-500 mt-1.5">Pending top-up approvals</p>
         </button>
 
         <button
@@ -289,23 +407,7 @@ export default function AdminDashboard({
           >
             {stats?.outOfPointsUsers ?? 0}
           </p>
-          <p className="text-xs text-slate-500 mt-1.5">Blocked until topped up</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter('requested')}
-          className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
-        >
-          <p className="text-xs font-medium text-slate-500">Pending Requests</p>
-          <p
-            className={`text-3xl font-semibold tabular-nums mt-2 ${
-              (stats?.pendingRequests ?? 0) > 0 ? 'text-amber-700' : 'text-slate-900'
-            }`}
-          >
-            {stats?.pendingRequests ?? 0}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">Waiting for your approval</p>
+          <p className="text-xs text-slate-500 mt-1.5">Blocked from new PDFs</p>
         </button>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -341,96 +443,58 @@ export default function AdminDashboard({
         </div>
       )}
 
-      {/* Pending Point Requests Queue */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900">Point Top-Up Requests</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Users appear here automatically when they run out of points and tap Request Points or Buy Points on Telegram.
-            </p>
-          </div>
-          <span className="text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap shrink-0">
-            {pendingRequests.length} pending
-          </span>
-        </div>
-
-        {pendingRequests.length === 0 ? (
-          <div className="px-5 py-8 text-center">
-            <p className="text-sm text-slate-600">No pending point requests right now.</p>
-            {recentResolved.length > 0 && (
-              <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                Last handled: {recentResolved[0].displayName} ({recentResolved[0].status}
-                {recentResolved[0].pointsAdded ? ` · +${recentResolved[0].pointsAdded} pts` : ''})
+      {/* Pending Point Top-Up Requests */}
+      {pendingRequests.length > 0 && (
+        <section className="bg-white border border-amber-200 rounded-xl overflow-hidden">
+          <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Buy Points Requests ({pendingRequests.length})
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Tap an amount to credit points immediately and notify the user on Telegram.
               </p>
-            )}
+            </div>
           </div>
-        ) : (
           <div className="divide-y divide-slate-100">
             {pendingRequests.map((req) => {
-              const userRecord = users.find((u) => u.chatId === req.chatId);
+              const reqUser = users.find((u) => u.chatId === req.chatId);
               const isBusy = busyKey === `req-${req.id}`;
-              const customVal = customReqAmounts[req.id] ?? '';
               return (
                 <div
                   key={req.id}
-                  className="px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
                 >
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                      <p className="text-sm font-semibold text-slate-900">{req.displayName}</p>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-slate-900">{req.displayName}</span>
                       <span className="text-xs text-slate-500">@{req.username}</span>
-                      <span className="text-slate-300" aria-hidden="true">·</span>
-                      <span className="text-xs font-mono tabular-nums text-slate-600">{req.chatId}</span>
+                      <span className="text-xs font-mono text-slate-500">ID: {req.chatId}</span>
                     </div>
-                    <p className="text-xs text-slate-500 tabular-nums mt-1">
-                      Current balance: {userRecord?.points ?? 0} pts
+                    <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                      Current balance: <span className="font-semibold text-slate-800">{reqUser?.points ?? 0} pts</span>
                       <span className="mx-1.5" aria-hidden="true">·</span>
                       Requested {formatRelativeTime(req.createdAt)}
                     </p>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {[2, 5, 10, 20].map((amt) => (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {[1, 2, 5, 10].map((amt) => (
                       <button
                         key={amt}
                         type="button"
                         disabled={isBusy}
-                        onClick={() => void handleRequestAction(req, 'approve', amt)}
-                        className="px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums"
+                        onClick={() => void handleResolve(req, 'approve', amt)}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
                       >
-                        +{amt} pts
+                        <Check className="w-3 h-3" />+{amt} pt{amt === 1 ? '' : 's'}
                       </button>
                     ))}
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min={1}
-                        max={1000}
-                        value={customVal}
-                        onChange={(e) =>
-                          setCustomReqAmounts((prev) => ({ ...prev, [req.id]: e.target.value }))
-                        }
-                        placeholder="Custom"
-                        className="w-20 px-2.5 py-1.5 text-xs font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
-                      />
-                      <button
-                        type="button"
-                        disabled={isBusy || !customVal || Number(customVal) < 1}
-                        onClick={() =>
-                          void handleRequestAction(req, 'approve', Math.floor(Number(customVal)))
-                        }
-                        className="px-2.5 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-40 rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        Add
-                      </button>
-                    </div>
                     <button
                       type="button"
                       disabled={isBusy}
-                      onClick={() => void handleRequestAction(req, 'dismiss')}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                      onClick={() => void handleResolve(req, 'dismiss')}
+                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                     >
                       Dismiss
                     </button>
@@ -439,53 +503,158 @@ export default function AdminDashboard({
               );
             })}
           </div>
-        )}
-      </section>
+        </section>
+      )}
 
-      {/* Starter Points & Admin Contact Policy */}
-      <section className="bg-white border border-slate-200 rounded-xl p-5">
-        <form onSubmit={(e) => void handleSavePolicy(e)} className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-end">
-          <div className="lg:col-span-3">
+      {/* Broadcast News + Optional Add User by ID */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center gap-2 mb-2.5">
+            <Megaphone className="w-4 h-4 text-teal-700" />
+            <h3 className="text-sm font-semibold text-slate-900">Broadcast News to All Users</h3>
+          </div>
+          <p className="text-xs text-slate-500 mb-3">
+            Send announcements or updates to all active Telegram users immediately.
+          </p>
+
+          <form onSubmit={(e) => void handleSendBroadcast(e)} className="space-y-3">
+            <textarea
+              rows={3}
+              maxLength={3500}
+              value={newsText}
+              onChange={(e) => setNewsText(e.target.value)}
+              placeholder="Write news or announcement for all users..."
+              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600 resize-none"
+            />
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-500 tabular-nums">
+                {newsText.length}/3500 chars
+              </span>
+              <button
+                type="submit"
+                disabled={busyKey === 'broadcast' || !newsText.trim()}
+                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Megaphone className="w-3.5 h-3.5" />
+                {busyKey === 'broadcast' ? 'Sending...' : 'Send News'}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5">
+          <div className="flex items-center gap-2 mb-2.5">
+            <UserPlus className="w-4 h-4 text-teal-700" />
+            <h3 className="text-sm font-semibold text-slate-900">Add or Top Up User by Telegram ID</h3>
+          </div>
+          <p className="text-xs text-slate-500 mb-4">
+            New Telegram users join automatically when they press <span className="font-mono">/start</span>. You can also add or credit a User ID directly here.
+          </p>
+
+          <form onSubmit={(e) => void handleRegisterUser(e)} className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+              <div className="sm:col-span-5">
+                <label htmlFor="new-user-id" className="block text-xs font-medium text-slate-700 mb-1">
+                  User ID (Chat ID)
+                </label>
+                <input
+                  id="new-user-id"
+                  type="text"
+                  value={newUserId}
+                  onChange={(e) => setNewUserId(e.target.value)}
+                  placeholder="e.g. 5820941123"
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+              <div className="sm:col-span-4">
+                <label htmlFor="new-user-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Name (optional)
+                </label>
+                <input
+                  id="new-user-name"
+                  type="text"
+                  maxLength={64}
+                  value={newUserName}
+                  onChange={(e) => setNewUserName(e.target.value)}
+                  placeholder="Auto from Telegram"
+                  className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label htmlFor="new-user-points" className="block text-xs font-medium text-slate-700 mb-1">
+                  Points
+                </label>
+                <input
+                  id="new-user-points"
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={newUserPoints}
+                  onChange={(e) => setNewUserPoints(e.target.value)}
+                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={busyKey === 'add-user' || !newUserId.trim()}
+                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                {busyKey === 'add-user' ? 'Saving...' : 'Add / Credit User'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+
+      {/* Starter Bonus & Admin Contact Settings Bar */}
+      <form
+        onSubmit={(e) => void handleSavePolicy(e)}
+        className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1">
+          <div>
             <label htmlFor="starter-points" className="block text-xs font-medium text-slate-700 mb-1.5">
-              New User Free Points
+              Free Starter Points (1x per new user)
             </label>
             <input
               id="starter-points"
               type="number"
               min={0}
               max={1000}
-              value={starterDraft}
-              onChange={(e) => setStarterDraft(e.target.value)}
+              value={starterInput}
+              onChange={(e) => setStarterInput(e.target.value)}
               className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>
-
-          <div className="lg:col-span-6">
+          <div>
             <label htmlFor="admin-contact" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Admin Contact (shown on Telegram when user hits 0 points)
+              Admin Contact Shown on Buy Points
             </label>
             <input
               id="admin-contact"
               type="text"
               maxLength={120}
-              value={contactDraft}
-              onChange={(e) => setContactDraft(e.target.value)}
-              placeholder="@your_telegram or phone number"
+              value={contactInput}
+              onChange={(e) => setContactInput(e.target.value)}
+              placeholder="@YourAdminUsername or 0911..."
               className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
             />
           </div>
+        </div>
 
-          <div className="lg:col-span-3 flex items-center justify-end">
-            <button
-              type="submit"
-              disabled={busyKey === 'policy'}
-              className="w-full lg:w-auto px-5 py-2 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
-            >
-              {busyKey === 'policy' ? 'Saving...' : 'Save Policy'}
-            </button>
-          </div>
-        </form>
-      </section>
+        <button
+          type="submit"
+          disabled={busyKey === 'settings'}
+          className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 self-start lg:self-auto whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Save className="w-3.5 h-3.5" />
+          {busyKey === 'settings' ? 'Saving...' : 'Save Policy'}
+        </button>
+      </form>
 
       {/* Full Users Directory & Quick Point Control Table */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -494,7 +663,7 @@ export default function AdminDashboard({
             <div>
               <h3 className="text-base font-semibold text-slate-900">User Accounts &amp; Points</h3>
               <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                Showing {filteredUsers.length} of {users.length} accounts
+                Showing {filteredUsers.length} of {users.length} accounts (saved balances stay exact across leave &amp; restart)
               </p>
             </div>
 
@@ -515,7 +684,7 @@ export default function AdminDashboard({
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search name, @user, or Chat ID..."
+                  placeholder="Search name, @user, or User ID..."
                   className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
                 />
               </div>
@@ -526,6 +695,7 @@ export default function AdminDashboard({
           <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
             {[
               { key: 'all' as UserFilter, label: `All (${users.length})` },
+              { key: 'requested' as UserFilter, label: `Requested (${pendingRequests.length})` },
               {
                 key: 'zero' as UserFilter,
                 label: `0 Points (${users.filter((u) => !u.isAdmin && u.points <= 0).length})`,
@@ -533,10 +703,6 @@ export default function AdminDashboard({
               {
                 key: 'active' as UserFilter,
                 label: `With Points (${users.filter((u) => u.isAdmin || u.points > 0).length})`,
-              },
-              {
-                key: 'requested' as UserFilter,
-                label: `Requested (${pendingChatIds.size})`,
               },
             ].map((tab) => (
               <button
@@ -570,20 +736,22 @@ export default function AdminDashboard({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <th className="py-3 px-4">Chat ID</th>
+                  <th className="py-3 px-4">User ID</th>
                   <th className="py-3 px-4">User</th>
                   <th className="py-3 px-4">State</th>
                   <th className="py-3 px-4 text-right">Points Used</th>
                   <th className="py-3 px-4 text-right">PDFs</th>
                   <th className="py-3 px-4 text-right">Points Left</th>
-                  <th className="py-3 px-4 text-right">Add / Remove Points</th>
+                  <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredUsers.map((user) => {
                   const isBusy = busyKey === `user-${user.chatId}`;
-                  const isRequested = pendingChatIds.has(user.chatId);
                   const isEditingCustom = customUserChatId === user.chatId;
+                  const isConfirmingDelete = confirmDeleteId === user.chatId;
+                  const hasPendingReq = pendingChatIds.has(user.chatId);
+                  const canDelete = !user.isAdmin && user.chatId !== 'web-console';
                   return (
                     <tr key={user.chatId} className="hover:bg-slate-50 transition-colors">
                       <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600">
@@ -600,8 +768,8 @@ export default function AdminDashboard({
                       <td className="py-3 px-4 text-xs font-medium whitespace-nowrap">
                         {user.isAdmin ? (
                           <span className="text-teal-700">Admin · Unlimited</span>
-                        ) : isRequested ? (
-                          <span className="text-amber-700">Requested points</span>
+                        ) : hasPendingReq ? (
+                          <span className="text-amber-700">Requested top-up</span>
                         ) : user.points <= 0 ? (
                           <span className="text-red-700">Out of points</span>
                         ) : (
@@ -663,7 +831,7 @@ export default function AdminDashboard({
                               <button
                                 key={`rem-${amt}`}
                                 type="button"
-                                disabled={isBusy || user.points <= 0}
+                                disabled={isBusy || user.points <= 0 || Boolean(user.isAdmin)}
                                 onClick={() => void handleQuickAdjust(user, -amt)}
                                 className="px-2 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-40 rounded-md transition-colors inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap tabular-nums"
                                 title={`Remove ${amt} point${amt === 1 ? '' : 's'}`}
@@ -677,7 +845,7 @@ export default function AdminDashboard({
                               <button
                                 key={`add-${amt}`}
                                 type="button"
-                                disabled={isBusy}
+                                disabled={isBusy || Boolean(user.isAdmin)}
                                 onClick={() => void handleQuickAdjust(user, amt)}
                                 className="px-2 py-1 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 disabled:opacity-50 rounded-md transition-colors inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap tabular-nums"
                                 title={`Add ${amt} point${amt === 1 ? '' : 's'}`}
@@ -688,15 +856,48 @@ export default function AdminDashboard({
                             ))}
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || Boolean(user.isAdmin)}
                               onClick={() => {
                                 setCustomUserChatId(user.chatId);
                                 setCustomUserAmount(String(user.points));
                               }}
-                              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
                             >
                               Set
                             </button>
+                            {canDelete && (
+                              isConfirmingDelete ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleDeleteUser(user)}
+                                    className="px-2 py-1 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer whitespace-nowrap"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
+                                    aria-label="Cancel remove user"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setConfirmDeleteId(user.chatId)}
+                                  className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
+                                  title="Remove user"
+                                  aria-label={`Remove ${user.displayName}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
+                            )}
                           </div>
                         )}
                       </td>

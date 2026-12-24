@@ -15,6 +15,8 @@ import {
   isAdminChatId,
   loadStore,
   maskFan,
+  registerUserByAdmin,
+  removeUserByAdmin,
   saveStore,
   type BotLanguage,
   type BotUser,
@@ -28,11 +30,19 @@ interface TelegramUser {
   last_name?: string;
 }
 
+interface TelegramPhotoSize {
+  file_id: string;
+  width: number;
+  height: number;
+}
+
 interface TelegramMessage {
   message_id: number;
   from?: TelegramUser;
   chat: { id: number; type: string };
   text?: string;
+  caption?: string;
+  photo?: TelegramPhotoSize[];
 }
 
 interface TelegramCallbackQuery {
@@ -59,7 +69,7 @@ const inFlightApiByChat = new Set<string>();
 const recentFanCooldown = new Map<string, number>();
 const awaitingPhoneForForgotChats = new Set<string>();
 type PendingAdminInput = {
-  mode: 'add' | 'remove';
+  mode: 'add' | 'remove' | 'adduser' | 'news';
   targetChatId?: string;
 };
 const awaitingAdminInput = new Map<string, PendingAdminInput>();
@@ -259,6 +269,35 @@ export async function sendTelegramDocument(
   }
 }
 
+async function sendTelegramPhotoByFileId(
+  chatId: string,
+  fileId: string,
+  caption?: string,
+  replyMarkup?: Record<string, unknown>
+): Promise<void> {
+  const safeCaption = caption && caption.length > 1000 ? `${caption.slice(0, 1000)}...` : caption;
+  try {
+    await telegramRequest('sendPhoto', {
+      chat_id: chatId,
+      photo: fileId,
+      ...(safeCaption ? { caption: safeCaption, parse_mode: 'Markdown' } : {}),
+      ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : '';
+    if (safeCaption && /parse entities|can't parse/i.test(errMsg)) {
+      await telegramRequest('sendPhoto', {
+        chat_id: chatId,
+        photo: fileId,
+        caption: safeCaption.replace(/[`*]/g, ''),
+        ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+      });
+      return;
+    }
+    throw err;
+  }
+}
+
 function isAdminTelegramChat(chatId: string): boolean {
   return isAdminChatId(chatId);
 }
@@ -272,11 +311,11 @@ function getMainReplyKeyboard(lang: BotLanguage, chatId?: string): Record<string
   const rows: Array<Array<{ text: string }>> = [
     [{ text: lang === 'am' ? '🪪 Fayda PDF አውርድ' : '🪪 Get Fayda PDF' }],
     [
-      { text: lang === 'am' ? '🔎 FAN / FIN ረሳሁ' : '🔎 Forgot FAN / FIN' },
+      { text: lang === 'am' ? '🔎 FAN ረሳሁ' : '🔎 Forgot FAN' },
       { text: lang === 'am' ? '⭐ ፖይንቴ' : '⭐ My Points' },
     ],
     [
-      { text: lang === 'am' ? '➕ ፖይንት ጠይቅ' : '➕ Request Points' },
+      { text: lang === 'am' ? '💳 ፖይንት ይግዙ' : '💳 Buy Points' },
       { text: lang === 'am' ? '✅ የተወረዱ IDs' : '✅ Downloaded IDs' },
     ],
     [
@@ -313,56 +352,52 @@ function getAllTelegramUsers(): BotUser[] {
 function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: Record<string, unknown> } {
   const store = loadStore();
   const tgUsers = getAllTelegramUsers();
-  const outOfPoints = tgUsers.filter((u) => !isAdminChatId(u.chatId) && u.points <= 0).length;
+  const nonAdminUsers = tgUsers.filter((u) => !isAdminChatId(u.chatId));
+  const outOfPoints = nonAdminUsers.filter((u) => u.points <= 0).length;
   const activeWithPoints = tgUsers.filter((u) => isAdminChatId(u.chatId) || u.points > 0).length;
-  const pendingCount = store.pointRequests.filter((r) => r.status === 'pending').length;
-  const totalPoints = tgUsers.reduce((sum, u) => sum + (isAdminChatId(u.chatId) ? 0 : u.points), 0);
+  const totalPoints = nonAdminUsers.reduce((sum, u) => sum + u.points, 0);
   const totalPointsUsed = tgUsers.reduce((sum, u) => sum + u.verifiedFans.length, 0);
-  const contact = store.settings.adminContact.trim() || (lang === 'am' ? 'አልተሞላም' : 'Not set');
+  const pendingRequests = store.pointRequests.filter((r) => r.status === 'pending').length;
 
   const text =
     lang === 'am'
       ? [
           '🛠 *የአድሚን ዳሽቦርድ (ለእርስዎ ብቻ)*',
           '',
-          `👥 ጠቅላላ ተጠቃሚዎች: *${tgUsers.length}*`,
+          `👥 ጠቅላላ ተጠቃሚዎች: *${nonAdminUsers.length}*`,
           `✅ ፖይንት ያላቸው: *${activeWithPoints}*`,
           `🚫 ፖይንት ያለቀባቸው (0): *${outOfPoints}*`,
-          `📩 በመጠባበቅ ላይ ያሉ ጥያቄዎች: *${pendingCount}*`,
+          `📩 የፖይንት ጥያቄዎች (Pending): *${pendingRequests}*`,
           `⭐ በተጠቃሚዎች እጅ ያለ (ቀሪ): *${totalPoints} ፖይንት*`,
           `📊 የተጠቀሙት (Paid IDs): *${totalPointsUsed} ፖይንት*`,
-          `📄 ጠቅላላ የተላኩ PDFs: *${store.pdfRecords.length}*`,
-          '',
-          `🎁 አዲስ ተጠቃሚ ቦነስ: *${store.settings.starterPoints} ፖይንት*`,
-          `📞 የአድሚን መገናኛ: *${safeMdText(contact)}*`,
+          `📄 የተላኩ PDFs: *${store.pdfRecords.length}*`,
+          `🎁 የአዲስ ተጠቃሚ ነፃ ቦነስ: *${store.settings.starterPoints} ፖይንት* (1 ጊዜ ብቻ)`,
           '',
           '*ፈጣን ትዕዛዞች:*',
+          '• `/news መልእክት` — ለሁሉም ተጠቃሚዎች ኒውስ ለመላክ',
           '• `/addpoints CHAT_ID 5` — ፖይንት ለመጨመር',
           '• `/removepoints CHAT_ID 2` — ፖይንት ለመቀነስ',
-          '• `/setpoints CHAT_ID 0` — ትክክለኛ ፖይንት ለመስጠት',
-          '• `/user CHAT_ID` — የአንድ ተጠቃሚ ዝርዝር',
-          '• `/setstarter 2` · `/setcontact @username`',
+          '• `/adduser CHAT_ID 5` — ተጠቃሚ በID ለመጨመር',
+          '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n')
       : [
           '🛠 *Admin Dashboard (Owner Only)*',
           '',
-          `👥 Total Telegram Users: *${tgUsers.length}*`,
-          `✅ With Points: *${activeWithPoints}*`,
+          `👥 Total Users: *${nonAdminUsers.length}*`,
+          `✅ Active (With Points / Admin): *${activeWithPoints}*`,
           `🚫 Out of Points (0): *${outOfPoints}*`,
-          `📩 Pending Requests: *${pendingCount}*`,
+          `📩 Pending Point Requests: *${pendingRequests}*`,
           `⭐ Total Points Left: *${totalPoints} pts*`,
           `📊 Total Points Used: *${totalPointsUsed} pts*`,
           `📄 PDFs Delivered: *${store.pdfRecords.length}*`,
-          '',
-          `🎁 New User Starter: *${store.settings.starterPoints} pts*`,
-          `📞 Admin Contact: *${safeMdText(contact)}*`,
+          `🎁 Starter Bonus (once per user): *${store.settings.starterPoints} pts*`,
           '',
           '*Quick Commands:*',
+          '• `/news Message` — broadcast news to all users',
           '• `/addpoints CHAT_ID 5` — add points',
           '• `/removepoints CHAT_ID 2` — remove points',
-          '• `/setpoints CHAT_ID 0` — set exact points',
-          '• `/user CHAT_ID` — inspect user card',
-          '• `/setstarter 2` · `/setcontact @username`',
+          '• `/adduser CHAT_ID 5` — pre-register user by ID',
+          '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n');
 
   const replyMarkup = {
@@ -372,11 +407,21 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
         { text: lang === 'am' ? '➖ ፖይንት ቀንስ' : '➖ Remove Points', callback_data: 'adm_prem:0' },
       ],
       [
+        { text: lang === 'am' ? '📢 ኒውስ ላክ (News)' : '📢 Send News', callback_data: 'adm_news' },
+        {
+          text:
+            lang === 'am'
+              ? `📩 የፖይንት ጥያቄዎች (${pendingRequests})`
+              : `📩 Point Requests (${pendingRequests})`,
+          callback_data: 'admin_requests:0',
+        },
+      ],
+      [
         { text: lang === 'am' ? `👥 ሁሉም ተጠቃሚዎች (${tgUsers.length})` : `👥 All Users (${tgUsers.length})`, callback_data: 'adm_users:0' },
         { text: lang === 'am' ? `🚫 0 ፖይንት (${outOfPoints})` : `🚫 0 Points (${outOfPoints})`, callback_data: 'adm_zero:0' },
       ],
       [
-        { text: lang === 'am' ? `📩 ጥያቄዎች (${pendingCount})` : `📩 Requests (${pendingCount})`, callback_data: 'admin_requests' },
+        { text: lang === 'am' ? '➕ በID ጨምር' : '➕ Add User (ID)', callback_data: 'adm_adduser' },
         { text: lang === 'am' ? '💰 API ሂሳብ' : '💰 API Balance', callback_data: 'admin_balance' },
       ],
       [{ text: lang === 'am' ? '🔄 አድስ (Refresh)' : '🔄 Refresh', callback_data: 'adm_home' }],
@@ -537,32 +582,35 @@ function buildAdminUserDetailPayload(
       : `🕒 Last Active: ${formatShortDateTime(target.updatedAt)}`,
   ];
 
-  const replyMarkup = {
-    inline_keyboard: [
-      [
-        { text: lang === 'am' ? '➕ ፖይንት ጨምር' : '➕ Add Points', callback_data: `adm_ua:${target.chatId}` },
-        { text: lang === 'am' ? '➖ ፖይንት ቀንስ' : '➖ Remove Points', callback_data: `adm_ur:${target.chatId}` },
-      ],
-      [
-        { text: '+1', callback_data: `adm_do:${target.chatId}:1:u` },
-        { text: '+2', callback_data: `adm_do:${target.chatId}:2:u` },
-        { text: '+5', callback_data: `adm_do:${target.chatId}:5:u` },
-        { text: '+10', callback_data: `adm_do:${target.chatId}:10:u` },
-      ],
-      [
-        { text: '-1', callback_data: `adm_do:${target.chatId}:-1:u` },
-        { text: '-2', callback_data: `adm_do:${target.chatId}:-2:u` },
-        { text: '-5', callback_data: `adm_do:${target.chatId}:-5:u` },
-        { text: '0️⃣ Set 0', callback_data: `adm_z:${target.chatId}:u` },
-      ],
-      [
-        { text: lang === 'am' ? '👥 ሁሉም ተጠቃሚዎች' : '👥 All Users', callback_data: 'adm_users:0' },
-        { text: lang === 'am' ? '⬅️ አድሚን' : '⬅️ Admin', callback_data: 'adm_home' },
-      ],
+  const inlineKeyboard: Array<Array<{ text: string; callback_data: string }>> = [
+    [
+      { text: lang === 'am' ? '➕ ፖይንት ጨምር' : '➕ Add Points', callback_data: `adm_ua:${target.chatId}` },
+      { text: lang === 'am' ? '➖ ፖይንት ቀንስ' : '➖ Remove Points', callback_data: `adm_ur:${target.chatId}` },
     ],
-  };
+    [
+      { text: '+1', callback_data: `adm_do:${target.chatId}:1:u` },
+      { text: '+2', callback_data: `adm_do:${target.chatId}:2:u` },
+      { text: '+5', callback_data: `adm_do:${target.chatId}:5:u` },
+      { text: '+10', callback_data: `adm_do:${target.chatId}:10:u` },
+    ],
+    [
+      { text: '-1', callback_data: `adm_do:${target.chatId}:-1:u` },
+      { text: '-2', callback_data: `adm_do:${target.chatId}:-2:u` },
+      { text: '-5', callback_data: `adm_do:${target.chatId}:-5:u` },
+      { text: '0️⃣ Set 0', callback_data: `adm_z:${target.chatId}:u` },
+    ],
+  ];
+  if (!isAdminChatId(target.chatId)) {
+    inlineKeyboard.push([
+      { text: lang === 'am' ? '🗑 ተጠቃሚውን አጥፋ' : '🗑 Remove User', callback_data: `adm_del:${target.chatId}` },
+    ]);
+  }
+  inlineKeyboard.push([
+    { text: lang === 'am' ? '👥 ሁሉም ተጠቃሚዎች' : '👥 All Users', callback_data: 'adm_users:0' },
+    { text: lang === 'am' ? '⬅️ አድሚን' : '⬅️ Admin', callback_data: 'adm_home' },
+  ]);
 
-  return { text: lines.join('\n'), replyMarkup };
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: inlineKeyboard } };
 }
 
 function buildAdminAdjustUserPayload(
@@ -658,36 +706,100 @@ function buildAdminAdjustUserPayload(
   return { text: lines.join('\n'), replyMarkup: { inline_keyboard: inlineKeyboard } };
 }
 
-function buildAdminRequestsPayload(lang: BotLanguage): { text: string; replyMarkup: Record<string, unknown> } {
-  const store = loadStore();
-  const pending = store.pointRequests.filter((r) => r.status === 'pending').slice(0, 6);
-  const lines = [
-    lang === 'am'
-      ? `📩 *በመጠባበቅ ላይ ያሉ የፖይንት ጥያቄዎች* (${pending.length})`
-      : `📩 *Pending Point Requests* (${pending.length})`,
-    '',
-  ];
-  const inlineKeyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+async function fetchTelegramUserMeta(
+  targetChatId: string
+): Promise<{ username?: string; displayName?: string } | undefined> {
+  if (!/^-?\d{5,20}$/.test(targetChatId) || !isTelegramConfigured()) {
+    return undefined;
+  }
+  try {
+    const chat = await telegramRequest<{
+      username?: string;
+      first_name?: string;
+      last_name?: string;
+      title?: string;
+    }>('getChat', { chat_id: targetChatId });
+    const displayName =
+      [chat.first_name, chat.last_name].filter(Boolean).join(' ').trim() || chat.title?.trim() || undefined;
+    return {
+      username: chat.username,
+      displayName,
+    };
+  } catch {
+    return undefined;
+  }
+}
 
-  if (pending.length === 0) {
-    lines.push(lang === 'am' ? 'በአሁኑ ጊዜ ምንም አዲስ ጥያቄ የለም።' : 'No pending point requests right now.');
-  } else {
-    pending.forEach((r, idx) => {
-      const currentPts = store.users[r.chatId]?.points ?? 0;
-      lines.push(
-        `${idx + 1}. *${safeMdText(r.displayName)}* (@${safeMdText(r.username)})\n   ID: \`${r.chatId}\` · ቀሪ: *${currentPts}*`
-      );
-      inlineKeyboard.push([
-        { text: `${safeMdText(r.displayName).slice(0, 10)} +2`, callback_data: `admin_req:${r.id}:2` },
-        { text: '+5', callback_data: `admin_req:${r.id}:5` },
-        { text: '+10', callback_data: `admin_req:${r.id}:10` },
-        { text: '✖', callback_data: `admin_req_dismiss:${r.id}` },
-      ]);
-    });
+export async function addOrRegisterUserAndNotify(
+  targetChatId: string,
+  initialPoints = 0,
+  meta?: { username?: string; displayName?: string }
+): Promise<{ user: BotUser; created: boolean; notified: boolean }> {
+  const resolvedMeta = meta?.displayName || meta?.username ? meta : await fetchTelegramUserMeta(targetChatId);
+  const { user, created } = registerUserByAdmin(targetChatId, initialPoints, resolvedMeta);
+  if (!created && initialPoints > 0) {
+    const changed = await applyAdminPointsChange(targetChatId, { deltaPoints: initialPoints });
+    return { user: changed.user, created: false, notified: changed.notified };
   }
 
-  inlineKeyboard.push([{ text: lang === 'am' ? '⬅️ ወደ አድሚን' : '⬅️ Back to Admin', callback_data: 'adm_home' }]);
-  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: inlineKeyboard } };
+  let notified = false;
+  if (created && /^-?\d{5,20}$/.test(targetChatId) && isTelegramConfigured()) {
+    try {
+      await sendTelegramMessage(
+        targetChatId,
+        user.language === 'am'
+          ? `✅ *መለያዎ በአድሚኑ ተመዝግቧል!*\n• ቀሪ ፖይንት: *${user.points}*\n• Chat ID: \`${targetChatId}\`\n\nለመጀመር 16-አሃዝ *FAN* ቁጥርዎን ይላኩ።`
+          : `✅ *Your account has been registered by the admin!*\n• Available points: *${user.points}*\n• Chat ID: \`${targetChatId}\`\n\nSend your 16-digit *FAN* number to begin.`,
+        getMainReplyKeyboard(user.language, targetChatId)
+      );
+      notified = true;
+    } catch {
+      notified = false;
+    }
+  }
+  return { user, created, notified };
+}
+
+export async function broadcastNewsToUsers(options: {
+  text?: string;
+  photoFileId?: string;
+  caption?: string;
+  includeAdmin?: boolean;
+}): Promise<{ totalTargets: number; sentCount: number; failedCount: number }> {
+  const targets = getAllTelegramUsers().filter(
+    (u) => /^-?\d{5,20}$/.test(u.chatId) && (options.includeAdmin || !isAdminChatId(u.chatId))
+  );
+  let sentCount = 0;
+  let failedCount = 0;
+
+  for (const target of targets) {
+    try {
+      if (options.photoFileId) {
+        const cap = options.caption?.trim() ? `📢 *ማስታወቂያ / News*\n\n${options.caption.trim()}` : '📢 *ማስታወቂያ / News*';
+        await sendTelegramPhotoByFileId(
+          target.chatId,
+          options.photoFileId,
+          cap,
+          getMainReplyKeyboard(target.language, target.chatId)
+        );
+      } else if (options.text?.trim()) {
+        const body = `📢 *ማስታወቂያ / News*\n\n${options.text.trim()}`;
+        await sendTelegramMessage(target.chatId, body, getMainReplyKeyboard(target.language, target.chatId));
+      }
+      sentCount += 1;
+    } catch {
+      failedCount += 1;
+    }
+    if (targets.length > 1) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  return {
+    totalTargets: targets.length,
+    sentCount,
+    failedCount,
+  };
 }
 
 async function applyAdminPointsChange(
@@ -695,7 +807,11 @@ async function applyAdminPointsChange(
   options: { deltaPoints?: number; setPoints?: number }
 ): Promise<{ user: BotUser; previousPoints: number; delta: number; notified: boolean }> {
   const store = loadStore();
-  const targetUser = getOrCreateUser(targetChatId);
+  let targetUser = store.users[targetChatId];
+  if (!targetUser) {
+    const resolvedMeta = await fetchTelegramUserMeta(targetChatId);
+    targetUser = registerUserByAdmin(targetChatId, 0, resolvedMeta).user;
+  }
   const previousPoints = targetUser.points;
   const nextPoints =
     typeof options.setPoints === 'number'
@@ -709,13 +825,13 @@ async function applyAdminPointsChange(
   saveStore(store);
 
   let notified = false;
-  if (delta > 0 && /^-?\d{5,20}$/.test(targetChatId)) {
+  if (delta > 0 && /^-?\d{5,20}$/.test(targetChatId) && isTelegramConfigured()) {
     try {
       await sendTelegramMessage(
         targetChatId,
         targetUser.language === 'am'
-          ? `🎉 *+${delta} ፖይንት ተጨምሮልዎታል!*\nቀሪ ፖይንት: *${targetUser.points}*\n\nለመቀጠል 16-አሃዝ FAN ወይም 12-አሃዝ FIN ቁጥርዎን ይላኩ።`
-          : `🎉 *+${delta} point${delta === 1 ? '' : 's'} added to your account!*\nBalance: *${targetUser.points} point${targetUser.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN or 12-digit FIN to continue.`,
+          ? `🎉 *+${delta} ፖይንት ተጨምሮልዎታል!*\nቀሪ ፖይንት: *${targetUser.points}*\n\nለመቀጠል 16-አሃዝ FAN ቁጥርዎን ይላኩ።`
+          : `🎉 *+${delta} point${delta === 1 ? '' : 's'} added to your account!*\nBalance: *${targetUser.points} point${targetUser.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN number to continue.`,
         getMainReplyKeyboard(targetUser.language, targetChatId)
       );
       notified = true;
@@ -734,16 +850,145 @@ async function grantPointsAndNotify(
   return { user: res.user, notified: res.notified };
 }
 
+function buildAdminRequestsPayload(
+  lang: BotLanguage
+): { text: string; replyMarkup: Record<string, unknown> } {
+  const store = loadStore();
+  const pending = store.pointRequests.filter((r) => r.status === 'pending').slice(0, 6);
+  const lines = [
+    lang === 'am'
+      ? `📩 *የፖይንት ግዢ / መጨመሪያ ጥያቄዎች* (${pending.length})`
+      : `📩 *Pending Point Requests* (${pending.length})`,
+    '',
+  ];
+  const inlineKeyboard: Array<Array<{ text: string; callback_data: string }>> = [];
+
+  if (pending.length === 0) {
+    lines.push(lang === 'am' ? 'ምንም የሚጠብቅ የፖይንት ጥያቄ የለም።' : 'No pending point requests.');
+  } else {
+    pending.forEach((req, idx) => {
+      const currentPts = store.users[req.chatId]?.points ?? 0;
+      lines.push(
+        `${idx + 1}. *${safeMdText(req.displayName)}* (@${safeMdText(req.username)})\n   🆔 Chat ID: \`${req.chatId}\` · ቀሪ: *${currentPts}*`
+      );
+      const shortName = safeMdText(req.displayName).slice(0, 12);
+      inlineKeyboard.push([
+        { text: `✅ +2 (${shortName})`, callback_data: `admin_req:${req.id}:2` },
+        { text: `+5`, callback_data: `admin_req:${req.id}:5` },
+        { text: `+10`, callback_data: `admin_req:${req.id}:10` },
+        { text: `❌`, callback_data: `admin_req_dismiss:${req.id}` },
+      ]);
+    });
+  }
+
+  inlineKeyboard.push([{ text: lang === 'am' ? '⬅️ ወደ አድሚን' : '⬅️ Back to Admin', callback_data: 'adm_home' }]);
+  return { text: lines.join('\n'), replyMarkup: { inline_keyboard: inlineKeyboard } };
+}
+
 function getAdminContactLine(lang: BotLanguage): string {
   const contact = loadStore().settings.adminContact.trim();
   if (!contact) {
     return lang === 'am'
-      ? 'ፖይንት ለመጨመር እባክዎ ከታች ያለውን **ፖይንት ጠይቅ** ቁልፍ ይጫኑና አድሚኑን ያግኙ።'
-      : 'Tap **Request Points** below to contact the admin and add more points.';
+      ? 'ፖይንት ለመግዛት *💳 ፖይንት ይግዙ* የሚለውን ይጫኑ ወይም User IDዎን ለአድሚኑ ይላኩ።'
+      : 'Tap *💳 Buy Points* or send your User ID to the admin to buy points.';
   }
   return lang === 'am'
-    ? `ፖይንት ለመጨመር አድሚኑን ያግኙ: *${contact}*`
-    : `Contact the admin to add points: *${contact}*`;
+    ? `ፖይንት ለመግዛት *💳 ፖይንት ይግዙ* ይጫኑ ወይም *${contact}* ላይ ያነጋግሩ።`
+    : `Tap *💳 Buy Points* or contact the admin (*${contact}*) to add points.`;
+}
+
+async function handlePointsRequest(chatId: string, user: BotUser): Promise<void> {
+  if (isAdminChatId(chatId)) {
+    await sendTelegramMessage(
+      chatId,
+      user.language === 'am'
+        ? '👑 *አድሚን ነዎት!* — ፖይንትዎ *♾️ Unlimited* ስለሆነ መግዛት አያስፈልግዎትም።'
+        : '👑 *Owner Account* — Your points are *♾️ Unlimited*.',
+      getMainReplyKeyboard(user.language, chatId)
+    );
+    return;
+  }
+
+  const { request, isNew } = createPointRequest(user);
+  const contact = loadStore().settings.adminContact.trim();
+  const contactNote = contact
+    ? user.language === 'am'
+      ? `\n📞 አድሚን አድራሻ: *${contact}*`
+      : `\n📞 Admin contact: *${contact}*`
+    : '';
+
+  await sendTelegramMessage(
+    chatId,
+    user.language === 'am'
+      ? [
+          '💳 *ፖይንት ለመግዛት / ለመጠየቅ*',
+          '',
+          `• የእርስዎ Chat ID: \`${chatId}\``,
+          `• ቀሪ ፖይንት: *${user.points}*${contactNote}`,
+          '',
+          '✅ የፖይንት ጥያቄዎ ለአድሚኑ ተልኳል። አድሚኑ እንዳጸደቀው በዚሁ ቦት ይደርስዎታል።',
+        ].join('\n')
+      : [
+          '💳 *Buy / Request Points*',
+          '',
+          `• Your Chat ID: \`${chatId}\``,
+          `• Current balance: *${user.points} pt${user.points === 1 ? '' : 's'}*${contactNote}`,
+          '',
+          '✅ Your request has been sent to the admin. You will be notified automatically once approved.',
+        ].join('\n'),
+    getMainReplyKeyboard(user.language, chatId)
+  );
+
+  const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
+  if (isNew && adminChatId && adminChatId !== chatId && isTelegramConfigured()) {
+    const adminText = [
+      '💳 *አዲስ የፖይንት ጥያቄ / Point Request*',
+      '',
+      `👤 *${safeMdText(user.displayName)}* (@${safeMdText(user.username)})`,
+      `🆔 Chat ID: \`${chatId}\``,
+      `⭐ ቀሪ ፖይንት: *${user.points}*`,
+    ].join('\n');
+    const adminKeyboard = {
+      inline_keyboard: [
+        [
+          { text: '✅ +2', callback_data: `admin_req:${request.id}:2` },
+          { text: '✅ +5', callback_data: `admin_req:${request.id}:5` },
+          { text: '✅ +10', callback_data: `admin_req:${request.id}:10` },
+        ],
+        [
+          { text: '👤 Details', callback_data: `adm_u:${chatId}` },
+          { text: '❌ Dismiss', callback_data: `admin_req_dismiss:${request.id}` },
+        ],
+      ],
+    };
+    void sendTelegramMessage(adminChatId, adminText, adminKeyboard).catch(() => {});
+  }
+}
+
+export function formatWelcomeSummary(user: BotUser): string {
+  const isAdmin = isAdminChatId(user.chatId);
+  if (user.language === 'am') {
+    const ptsLine = isAdmin
+      ? '👑 *አድሚን መለያ — ♾️ Unlimited ፖይንት*'
+      : `⭐ ቀሪ ፖይንት: *${user.points}* (1 ፖይንት = 1 አዲስ PDF · ድጋሚ ውርድ ነፃ)`;
+    return [
+      '👋 *እንኳን ወደ Fayda ID PDF ቦት በደህና መጡ!*',
+      '',
+      'የFayda መታወቂያ PDFዎን ለማውረድ ባለ *16-አሃዝ FAN* ቁጥርዎን ብቻ ይላኩ።',
+      '',
+      ptsLine,
+    ].join('\n');
+  }
+  const ptsLine = isAdmin
+    ? '👑 *Owner Account — ♾️ Unlimited Points*'
+    : `⭐ Balance: *${user.points} point${user.points === 1 ? '' : 's'}* (1 pt = 1 new PDF · Re-downloads free)`;
+  return [
+    '👋 *Welcome to Fayda ID PDF Bot!*',
+    '',
+    'Send your *16-digit FAN* number to download your Fayda ID card PDF.',
+    '',
+    ptsLine,
+  ].join('\n');
 }
 
 export function formatAccountSummary(user: BotUser): string {
@@ -758,7 +1003,7 @@ export function formatAccountSummary(user: BotUser): string {
         `• Chat ID: \`${user.chatId}\``,
         '',
         '📌 *አድሚን ስለሆኑ ያለ ገደብ (Unlimited) PDF ማውረድ ይችላሉ*',
-        '🪪 ለመጀመር 16-አሃዝ *FAN* ወይም 12-አሃዝ *FIN* ቁጥርዎን ይላኩ።',
+        '🪪 ለመጀመር 16-አሃዝ *FAN* ቁጥርዎን ይላኩ።',
       ].join('\n');
     }
     return [
@@ -769,7 +1014,7 @@ export function formatAccountSummary(user: BotUser): string {
       `• Chat ID: \`${user.chatId}\``,
       '',
       '📌 *Owner account — unlimited PDFs with 0 point deduction*',
-      '🪪 Send your 16-digit *FAN* or 12-digit *FIN* number to receive an OTP.',
+      '🪪 Send your 16-digit *FAN* number to receive an OTP.',
     ].join('\n');
   }
 
@@ -783,7 +1028,7 @@ export function formatAccountSummary(user: BotUser): string {
       `• Chat ID: \`${user.chatId}\``,
       '',
       '📌 *1 ፖይንት = 1 አዲስ PDF* (ድጋሚ ውርድ ነፃ ነው)',
-      '🪪 ለመቀጠል 16-አሃዝ *FAN* ወይም 12-አሃዝ *FIN* ቁጥርዎን ይላኩ።',
+      '🪪 ለመቀጠል 16-አሃዝ *FAN* ቁጥርዎን ይላኩ።',
     ].join('\n') + contactHint;
   }
   return [
@@ -794,7 +1039,7 @@ export function formatAccountSummary(user: BotUser): string {
     `• Chat ID: \`${user.chatId}\``,
     '',
     '📌 *1 Point = 1 new PDF* (Re-downloads are free)',
-    '🪪 Send your 16-digit *FAN* or 12-digit *FIN* number to receive an OTP.',
+    '🪪 Send your 16-digit *FAN* number to receive an OTP.',
   ].join('\n') + contactHint;
 }
 
@@ -823,24 +1068,24 @@ export async function handleForgotFanByPhone(
       message:
         user.language === 'am'
           ? [
-              `🔎 *FAN / FIN መልሶ ማግኛ* (\`${phoneCheck.normalized}\`)`,
+              `🔎 *FAN መልሶ ማግኛ* (\`${phoneCheck.normalized}\`)`,
               '',
-              'አሁን የተገናኘው API ሰርቨር በስልክ ቁጥር ብቻ FAN/FIN የመላክ endpoint (`FAYDA_FORGOT_API_URL`) ስለሌለው ቦቱ በቀጥታ SMS መላክ አልቻለም።',
+              'አሁን የተገናኘው API ሰርቨር በስልክ ቁጥር ብቻ FAN የመላክ endpoint (`FAYDA_FORGOT_API_URL`) ስለሌለው ቦቱ በቀጥታ SMS መላክ አልቻለም።',
               '',
               '✅ *በኦፊሴላዊው Fayda መንገድ ለማግኘት:*',
               '1. `https://resident.fayda.et/` ይክፈቱ',
               '2. ወይም ወደ **9779** (Fayda Call Center) ይደውሉ',
-              '3. የFAN/FIN ቁጥርዎን እንዳገኙ እዚህ ይላኩት እና PDFዎን ያውርዱ።',
+              '3. 16-አሃዝ FAN ቁጥርዎን እንዳገኙ እዚህ ይላኩት እና PDFዎን ያውርዱ።',
             ].join('\n')
           : [
-              `🔎 *Forgot FAN / FIN* (\`${phoneCheck.normalized}\`)`,
+              `🔎 *Forgot FAN* (\`${phoneCheck.normalized}\`)`,
               '',
-              'The currently connected API server does not expose a phone-only Forgot FAN/FIN endpoint yet (`FAYDA_FORGOT_API_URL` is not configured), so the bot cannot send a recovery SMS directly.',
+              'The currently connected API server does not expose a phone-only Forgot FAN endpoint yet (`FAYDA_FORGOT_API_URL` is not configured), so the bot cannot send a recovery SMS directly.',
               '',
               '✅ *Official Fayda recovery options:*',
               '1. Visit `https://resident.fayda.et/`',
               '2. Or call **9779** (Fayda Call Center)',
-              '3. Once you have your FAN/FIN, send it here to download your PDF.',
+              '3. Once you have your 16-digit FAN, send it here to download your PDF.',
             ].join('\n'),
     };
   }
@@ -856,7 +1101,7 @@ export async function handleForgotFanByPhone(
           : `✅ ${res.message}`,
     };
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Unable to send FAN/FIN recovery request.';
+    const msg = err instanceof Error ? err.message : 'Unable to send FAN recovery request.';
     return {
       ok: false,
       configured: true,
@@ -868,7 +1113,8 @@ export async function handleForgotFanByPhone(
 export async function initiateFanOtpFlow(
   chatId: string,
   fanInput: string,
-  meta?: { username?: string; displayName?: string }
+  meta?: { username?: string; displayName?: string },
+  bypassCooldown = false
 ): Promise<{
   ok: boolean;
   messages: string[];
@@ -885,8 +1131,8 @@ export async function initiateFanOtpFlow(
       hasPendingOtp: false,
       messages: [
         user.language === 'am'
-          ? '❌ ትክክለኛ 16-አሃዝ FAN ወይም 12-አሃዝ FIN ቁጥር ያስገቡ (ለምሳሌ፡ 5237984754953425)።'
-          : '❌ Please enter a valid 16-digit FAN or 12-digit FIN number (for example: 5237984754953425).',
+          ? '❌ ትክክለኛ ባለ 16-አሃዝ *FAN* ቁጥር ብቻ ያስገቡ (ለምሳሌ፡ 5237984754953425)።'
+          : '❌ Please enter a valid 16-digit *FAN* number only (for example: 5237984754953425).',
       ],
     };
   }
@@ -923,7 +1169,7 @@ export async function initiateFanOtpFlow(
   const lockKey = `${chatId}:${fan}`;
   const now = Date.now();
   const lastAt = recentFanCooldown.get(lockKey) || 0;
-  if (inFlightApiByChat.has(chatId) || now - lastAt < DUPLICATE_FAN_COOLDOWN_MS) {
+  if (inFlightApiByChat.has(chatId) || (!bypassCooldown && now - lastAt < DUPLICATE_FAN_COOLDOWN_MS)) {
     return {
       ok: false,
       hasPendingOtp: false,
@@ -1021,8 +1267,8 @@ export async function verifyOtpAndCreatePdf(
       canRetryOtp: false,
       messages: [
         user.language === 'am'
-          ? '⚠️ የነቃ የOTP ክፍለ ጊዜ የለም። በመጀመሪያ 16-አሃዝ FAN ወይም 12-አሃዝ FIN ይላኩ።'
-          : '⚠️ No active OTP session. Please send your 16-digit FAN or 12-digit FIN first.',
+          ? '⚠️ የነቃ የOTP ክፍለ ጊዜ የለም። በመጀመሪያ 16-አሃዝ FAN ቁጥርዎን ይላኩ።'
+          : '⚠️ No active OTP session. Please send your 16-digit FAN number first.',
       ],
     };
   }
@@ -1151,7 +1397,8 @@ async function runFanOtpRequest(
   chatId: string,
   fan: string,
   lang: BotLanguage,
-  userMeta?: { username?: string; displayName?: string }
+  userMeta?: { username?: string; displayName?: string },
+  bypassCooldown = false
 ): Promise<void> {
   const lockKey = `${chatId}:${fan}`;
   if (inFlightFanOtpChats.has(chatId) || inFlightApiByChat.has(chatId)) {
@@ -1164,7 +1411,7 @@ async function runFanOtpRequest(
     return;
   }
   const lastAt = recentFanCooldown.get(lockKey) || 0;
-  if (Date.now() - lastAt < DUPLICATE_FAN_COOLDOWN_MS) {
+  if (!bypassCooldown && Date.now() - lastAt < DUPLICATE_FAN_COOLDOWN_MS) {
     await sendTelegramMessage(
       chatId,
       lang === 'am'
@@ -1198,7 +1445,7 @@ async function runFanOtpRequest(
   try {
     const [, result] = await Promise.all([
       statusPromise,
-      initiateFanOtpFlow(chatId, fan, userMeta),
+      initiateFanOtpFlow(chatId, fan, userMeta, bypassCooldown),
     ]);
     finished = true;
     clearInterval(typingInterval);
@@ -1217,7 +1464,7 @@ async function runFanOtpRequest(
             inline_keyboard: [
               [
                 {
-                  text: lang === 'am' ? '📩 አድሚኑን አግኝ / ፖይንት ጠይቅ' : '📩 Contact Admin / Request Points',
+                  text: lang === 'am' ? '💳 ፖይንት ይግዙ / Buy Points' : '💳 Buy Points',
                   callback_data: 'request_points',
                 },
               ],
@@ -1234,42 +1481,6 @@ async function runFanOtpRequest(
     clearInterval(typingInterval);
     inFlightFanOtpChats.delete(chatId);
   }
-}
-
-async function handlePointsRequest(chatId: string, user: BotUser): Promise<void> {
-  const { request, isNew } = createPointRequest(user);
-  const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
-  if (adminChatId && adminChatId !== chatId && isNew) {
-    try {
-      await sendTelegramMessage(
-        adminChatId,
-        `📩 *New Points Request*\nUser: ${safeMdText(user.displayName)} (@${safeMdText(user.username)})\nChat ID: \`${chatId}\`\nCurrent points: *${user.points}*`,
-        {
-          inline_keyboard: [
-            [
-              { text: '+2 pts', callback_data: `admin_req:${request.id}:2` },
-              { text: '+5 pts', callback_data: `admin_req:${request.id}:5` },
-              { text: '+10 pts', callback_data: `admin_req:${request.id}:10` },
-            ],
-            [
-              { text: '✖ Dismiss', callback_data: `admin_req_dismiss:${request.id}` },
-              { text: '🛠 Admin Panel', callback_data: 'admin_home' },
-            ],
-          ],
-        }
-      );
-    } catch {
-      // Non-fatal if admin chat hasn't started the bot
-    }
-  }
-  const contactLine = getAdminContactLine(user.language);
-  await sendTelegramMessage(
-    chatId,
-    user.language === 'am'
-      ? `📩 *የፖይንት ጥያቄዎ ለአድሚኑ ተልኳል!*\n• ቀሪ ፖይንት: *${user.points}*\n• Chat ID: \`${chatId}\`\n\n${contactLine}`
-      : `📩 *Your points request has been sent to the admin!*\n• Current points: *${user.points}*\n• Chat ID: \`${chatId}\`\n\n${contactLine}`,
-    getMainReplyKeyboard(user.language, chatId)
-  );
 }
 
 export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void> {
@@ -1451,10 +1662,67 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
 
-      if (cbData === 'admin_requests') {
-        awaitingAdminInput.delete(chatId);
+      if (cbData === 'adm_adduser') {
+        awaitingAdminInput.set(chatId, { mode: 'adduser' });
         void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
-        const view = buildAdminRequestsPayload(user.language);
+        await sendTelegramMessage(
+          chatId,
+          user.language === 'am'
+            ? '➕ *አዲስ ተጠቃሚ በUser ID መመዝገቢያ*\n\nየተጠቃሚውን Chat ID እና (በምርጫ) የሚሰጠውን ፖይንት ይላኩ።\nምሳሌ፡ `123456789 5` ወይም `123456789`\nለመሰረዝ `/cancel` ይላኩ።'
+            : '➕ *Register User by ID*\n\nSend the user\'s `CHAT_ID` and optional starting points.\nExample: `123456789 5` or `123456789`\nSend `/cancel` to cancel.',
+          getMainReplyKeyboard(user.language, chatId)
+        );
+        return;
+      }
+
+      if (cbData === 'adm_news') {
+        awaitingAdminInput.set(chatId, { mode: 'news' });
+        void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+        const targetCount = getAllTelegramUsers().filter((u) => !isAdminChatId(u.chatId)).length;
+        await sendTelegramMessage(
+          chatId,
+          user.language === 'am'
+            ? `📢 *ለሁሉም ተጠቃሚዎች ኒውስ (News) መላኪያ*\n\nለሁሉም (${targetCount}) የተመዘገቡ ተጠቃሚዎችዎ የሚላከውን መልእክት (ወይም ፎቶ ከጽሁፍ ጋር) አሁን ይላኩ።\nለመሰረዝ \`/cancel\` ይላኩ።`
+            : `📢 *Broadcast News to All Users*\n\nSend the announcement message (text or photo with caption) to deliver to all (${targetCount}) registered users.\nSend \`/cancel\` to cancel.`,
+          getMainReplyKeyboard(user.language, chatId)
+        );
+        return;
+      }
+
+      if (cbData.startsWith('adm_del:')) {
+        const targetChatId = cbData.slice('adm_del:'.length);
+        const target = store.users[targetChatId];
+        void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+        if (!target || isAdminChatId(targetChatId)) {
+          return;
+        }
+        const confirmText =
+          user.language === 'am'
+            ? `⚠️ *ተጠቃሚን ማጥፋት ያረጋግጡ*\n\n*${safeMdText(target.displayName)}* (\`${targetChatId}\`) ከተመዘገቡ ተጠቃሚዎች ዝርዝር ይጥፋ?`
+            : `⚠️ *Confirm User Removal*\n\nRemove *${safeMdText(target.displayName)}* (\`${targetChatId}\`) from registered users?`;
+        const confirmKeyboard = {
+          inline_keyboard: [
+            [
+              { text: user.language === 'am' ? '✅ አዎ፣ አጥፋው' : '✅ Yes, Remove', callback_data: `adm_del_ok:${targetChatId}` },
+              { text: user.language === 'am' ? '❌ ተመለስ' : '❌ Cancel', callback_data: `adm_u:${targetChatId}` },
+            ],
+          ],
+        };
+        if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, confirmText, confirmKeyboard))) {
+          return;
+        }
+        await sendTelegramMessage(chatId, confirmText, confirmKeyboard);
+        return;
+      }
+
+      if (cbData.startsWith('adm_del_ok:')) {
+        const targetChatId = cbData.slice('adm_del_ok:'.length);
+        const removed = removeUserByAdmin(targetChatId);
+        await telegramRequest('answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: removed ? 'User removed' : 'Could not remove',
+        }).catch(() => {});
+        const view = buildAdminUsersPayload(user.language, 'all', 0);
         if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup))) {
           return;
         }
@@ -1474,6 +1742,71 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         } catch (err) {
           const msgText = err instanceof Error ? err.message : 'Unable to fetch balance.';
           await sendTelegramMessage(chatId, `❌ ${msgText}`, getMainReplyKeyboard(user.language, chatId));
+        }
+        return;
+      }
+
+      if (cbData === 'admin_requests' || cbData.startsWith('admin_requests:')) {
+        awaitingAdminInput.delete(chatId);
+        void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+        const view = buildAdminRequestsPayload(user.language);
+        if (cbMsgId && (await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup))) {
+          return;
+        }
+        await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+        return;
+      }
+
+      if (cbData.startsWith('admin_req:')) {
+        const [, requestId, rawAmt] = cbData.split(':');
+        const addAmt = Math.floor(Number(rawAmt));
+        const liveStore = loadStore();
+        const reqItem = liveStore.pointRequests.find((r) => r.id === requestId);
+        if (!reqItem || !Number.isFinite(addAmt) || addAmt < 1 || addAmt > 1000) {
+          await telegramRequest('answerCallbackQuery', { callback_query_id: cb.id, text: 'Request not found' }).catch(() => {});
+          return;
+        }
+        if (reqItem.status !== 'pending') {
+          await telegramRequest('answerCallbackQuery', { callback_query_id: cb.id, text: `Already ${reqItem.status}` }).catch(() => {});
+          return;
+        }
+        reqItem.status = 'approved';
+        reqItem.pointsAdded = addAmt;
+        reqItem.resolvedAt = new Date().toISOString();
+        saveStore(liveStore);
+
+        const { user: updated, notified } = await grantPointsAndNotify(reqItem.chatId, addAmt);
+        await telegramRequest('answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: `+${addAmt} pts approved → ${updated.displayName} (${updated.points} left)`,
+        }).catch(() => {});
+
+        if (cbMsgId) {
+          const updatedMsg = `✅ *Approved +${addAmt} pt${addAmt === 1 ? '' : 's'}* for *${safeMdText(updated.displayName)}* (\`${updated.chatId}\`) · New balance: *${updated.points}*${notified ? ' · User notified' : ''}`;
+          await editTelegramMessageText(chatId, cbMsgId, updatedMsg, {
+            inline_keyboard: [[{ text: user.language === 'am' ? '📩 ሌሎች ጥያቄዎች' : '📩 All Requests', callback_data: 'admin_requests:0' }, { text: user.language === 'am' ? '🛠 አድሚን' : '🛠 Admin', callback_data: 'adm_home' }]],
+          });
+        }
+        return;
+      }
+
+      if (cbData.startsWith('admin_req_dismiss:')) {
+        const requestId = cbData.slice('admin_req_dismiss:'.length);
+        const liveStore = loadStore();
+        const reqItem = liveStore.pointRequests.find((r) => r.id === requestId);
+        if (!reqItem) {
+          await telegramRequest('answerCallbackQuery', { callback_query_id: cb.id, text: 'Request not found' }).catch(() => {});
+          return;
+        }
+        if (reqItem.status === 'pending') {
+          reqItem.status = 'dismissed';
+          reqItem.resolvedAt = new Date().toISOString();
+          saveStore(liveStore);
+        }
+        await telegramRequest('answerCallbackQuery', { callback_query_id: cb.id, text: 'Request dismissed' }).catch(() => {});
+        if (cbMsgId) {
+          const view = buildAdminRequestsPayload(user.language);
+          await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup);
         }
         return;
       }
@@ -1498,68 +1831,11 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         }
         return;
       }
-
-      if (cbData.startsWith('admin_req:')) {
-        const [, reqId, rawAmt] = cbData.split(':');
-        const addAmt = Math.floor(Number(rawAmt));
-        const request = store.pointRequests.find((r) => r.id === reqId);
-        if (!request || request.status !== 'pending' || !Number.isFinite(addAmt) || addAmt < 1 || addAmt > 1000) {
-          await telegramRequest('answerCallbackQuery', {
-            callback_query_id: cb.id,
-            text: 'Already resolved',
-          }).catch(() => {});
-          return;
-        }
-        request.status = 'approved';
-        request.pointsAdded = addAmt;
-        request.resolvedAt = new Date().toISOString();
-        saveStore(store);
-
-        const { user: updated, notified } = await grantPointsAndNotify(request.chatId, addAmt);
-        await telegramRequest('answerCallbackQuery', {
-          callback_query_id: cb.id,
-          text: `Approved +${addAmt} pts${notified ? ' · Notified' : ''}`,
-        }).catch(() => {});
-        const doneText = `✅ *Approved +${addAmt} pts* for *${safeMdText(updated.displayName)}* (\`${updated.chatId}\`)\nNew balance: *${updated.points} pts*`;
-        if (cbMsgId) {
-          await editTelegramMessageText(chatId, cbMsgId, doneText, {
-            inline_keyboard: [
-              [
-                { text: '📩 Pending Requests', callback_data: 'admin_requests' },
-                { text: '🛠 Admin Panel', callback_data: 'adm_home' },
-              ],
-            ],
-          });
-        }
-        return;
-      }
-
-      if (cbData.startsWith('admin_req_dismiss:')) {
-        const reqId = cbData.slice('admin_req_dismiss:'.length);
-        const request = store.pointRequests.find((r) => r.id === reqId);
-        if (request && request.status === 'pending') {
-          request.status = 'dismissed';
-          request.resolvedAt = new Date().toISOString();
-          saveStore(store);
-        }
-        await telegramRequest('answerCallbackQuery', {
-          callback_query_id: cb.id,
-          text: 'Dismissed',
-        }).catch(() => {});
-        const view = buildAdminRequestsPayload(user.language);
-        if (cbMsgId) {
-          await editTelegramMessageText(chatId, cbMsgId, view.text, view.replyMarkup);
-        }
-        return;
-      }
       return;
     }
 
     if (cbData === 'request_points') {
-      void telegramRequest('answerCallbackQuery', {
-        callback_query_id: cb.id,
-        text: user.language === 'am' ? 'ጥያቄ ተልኳል' : 'Request sent',
-      }).catch(() => {});
+      await telegramRequest('answerCallbackQuery', { callback_query_id: cb.id, text: 'Request sent' }).catch(() => {});
       await handlePointsRequest(chatId, user);
       return;
     }
@@ -1583,7 +1859,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         await sendTelegramMessage(chatId, 'Please send your 16-digit FAN number first.');
         return;
       }
-      await runFanOtpRequest(chatId, targetFan, user.language);
+      await runFanOtpRequest(chatId, targetFan, user.language, undefined, true);
       return;
     }
 
@@ -1592,18 +1868,44 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
   }
 
   const msg = update.message;
-  if (!msg || !msg.text) {
+  if (!msg) {
     return;
   }
 
   const chatId = String(msg.chat.id);
-  const text = msg.text.trim();
+  const text = (msg.text || '').trim();
+  const caption = (msg.caption || '').trim();
+  const largestPhoto = msg.photo && msg.photo.length > 0 ? msg.photo[msg.photo.length - 1] : null;
   const userMeta = {
     username: msg.from?.username,
     displayName: [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(' ') || undefined,
   };
-  const user = getOrCreateUser(chatId, userMeta);
   const isAdmin = isAdminTelegramChat(chatId);
+  const user = getOrCreateUser(chatId, userMeta);
+
+  // Handle photo+caption broadcast when Admin is in News mode
+  if (isAdmin && awaitingAdminInput.get(chatId)?.mode === 'news' && largestPhoto && text !== '/cancel') {
+    awaitingAdminInput.delete(chatId);
+    const result = await broadcastNewsToUsers({
+      photoFileId: largestPhoto.file_id,
+      caption,
+    });
+    const summary =
+      result.totalTargets === 0
+        ? user.language === 'am'
+          ? '⚠️ ገና የተመዘገቡ ተጠቃሚዎች የሉም። በመጀመሪያ ተጠቃሚ በUser ID ይጨምሩ።'
+          : '⚠️ No registered users to broadcast to yet. Add users by ID first.'
+        : user.language === 'am'
+          ? `✅ *ኒውስ ተልኳል!*\n• የተላከላቸው: *${result.sentCount}/${result.totalTargets}* ተጠቃሚዎች${result.failedCount ? `\n• ያልተሳካ: *${result.failedCount}*` : ''}`
+          : `✅ *News Broadcast Sent!*\n• Delivered: *${result.sentCount}/${result.totalTargets}* users${result.failedCount ? `\n• Failed: *${result.failedCount}*` : ''}`;
+    const home = buildAdminHomePayload(user.language);
+    await sendTelegramMessage(chatId, summary, home.replyMarkup);
+    return;
+  }
+
+  if (!text) {
+    return;
+  }
 
   if (text === '/cancel' && isAdmin && awaitingAdminInput.has(chatId)) {
     awaitingAdminInput.delete(chatId);
@@ -1614,12 +1916,14 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
 
   if (text === '/start' || text === '/menu') {
     awaitingAdminInput.delete(chatId);
-    await sendTelegramMessage(chatId, formatAccountSummary(user), getMainReplyKeyboard(user.language, chatId));
+    awaitingPhoneForForgotChats.delete(chatId);
+    await sendTelegramMessage(chatId, formatWelcomeSummary(user), getMainReplyKeyboard(user.language, chatId));
     return;
   }
 
   if (isAdmin && (text === '/admin' || text.includes('Admin Panel') || text.includes('አድሚን ዳሽቦርድ'))) {
     awaitingAdminInput.delete(chatId);
+    awaitingPhoneForForgotChats.delete(chatId);
     const view = buildAdminHomePayload(user.language);
     await sendTelegramMessage(chatId, view.text, view.replyMarkup);
     return;
@@ -1632,10 +1936,68 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
-  if (isAdmin && text === '/requests') {
+  if (isAdmin && (text === '/news' || text.startsWith('/news '))) {
+    const body = text.slice(5).trim();
+    if (!body) {
+      awaitingAdminInput.set(chatId, { mode: 'news' });
+      const targetCount = getAllTelegramUsers().filter((u) => !isAdminChatId(u.chatId)).length;
+      await sendTelegramMessage(
+        chatId,
+        user.language === 'am'
+          ? `📢 *ለሁሉም ተጠቃሚዎች ኒውስ (News) መላኪያ*\n\nለሁሉም (${targetCount}) ተጠቃሚዎችዎ የሚላከውን መልእክት አሁን ይላኩ ወይም \`/cancel\` ይላኩ።`
+          : `📢 *Broadcast News*\n\nSend your announcement message for all (${targetCount}) registered users, or \`/cancel\`.`,
+        getMainReplyKeyboard(user.language, chatId)
+      );
+      return;
+    }
     awaitingAdminInput.delete(chatId);
-    const view = buildAdminRequestsPayload(user.language);
+    const result = await broadcastNewsToUsers({ text: body });
+    const summary =
+      result.totalTargets === 0
+        ? user.language === 'am'
+          ? '⚠️ ገና የተመዘገቡ ተጠቃሚዎች የሉም።'
+          : '⚠️ No registered users to broadcast to yet.'
+        : user.language === 'am'
+          ? `✅ *ኒውስ ተልኳል!*\n• የተላከላቸው: *${result.sentCount}/${result.totalTargets}* ተጠቃሚዎች${result.failedCount ? `\n• ያልተሳካ: *${result.failedCount}*` : ''}`
+          : `✅ *News Broadcast Sent!*\n• Delivered: *${result.sentCount}/${result.totalTargets}* users${result.failedCount ? `\n• Failed: *${result.failedCount}*` : ''}`;
+    await sendTelegramMessage(chatId, summary, getMainReplyKeyboard(user.language, chatId));
+    return;
+  }
+
+  if (isAdmin && text.startsWith('/adduser ')) {
+    awaitingAdminInput.delete(chatId);
+    const parts = text.split(/\s+/);
+    const targetChatId = parts[1] || '';
+    const amount = parts[2] !== undefined ? Math.floor(Number(parts[2])) : 0;
+    if (!/^-?\d{5,20}$/.test(targetChatId) || !Number.isFinite(amount) || amount < 0 || amount > 10000) {
+      await sendTelegramMessage(
+        chatId,
+        'Usage: `/adduser CHAT_ID [POINTS]` (e.g. `/adduser 123456789 5`)',
+        getMainReplyKeyboard(user.language, chatId)
+      );
+      return;
+    }
+    const { user: added, created, notified } = await addOrRegisterUserAndNotify(targetChatId, amount);
+    const note = created
+      ? `✅ Registered *${safeMdText(added.displayName)}* (\`${targetChatId}\`) with *${added.points} pts*${notified ? ' · User notified' : ''}`
+      : amount > 0
+        ? `✅ User already registered — added *+${amount} pts* (now *${added.points}* left)${notified ? ' · User notified' : ''}`
+        : `ℹ️ *${safeMdText(added.displayName)}* (\`${targetChatId}\`) is already registered (*${added.points}* pts).`;
+    const view = buildAdminUserDetailPayload(user.language, targetChatId, note);
     await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+    return;
+  }
+
+  if (isAdmin && text.startsWith('/removeuser ')) {
+    awaitingAdminInput.delete(chatId);
+    const targetChatId = text.split(/\s+/)[1] || '';
+    const removed = removeUserByAdmin(targetChatId);
+    const view = buildAdminUsersPayload(user.language, 'all', 0);
+    await sendTelegramMessage(
+      chatId,
+      removed ? `✅ Removed user \`${targetChatId}\`.\n\n${view.text}` : `❌ Could not remove \`${targetChatId}\`.`,
+      view.replyMarkup
+    );
     return;
   }
 
@@ -1748,19 +2110,30 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
-  // Handle interactive Admin Add / Remove custom amount or manual CHAT_ID entry
+  // Sending a valid 16-digit FAN ALWAYS takes priority and triggers OTP immediately regardless of active menu/mode
+  const directFanCheck = validateFanOrFin(text);
+  if (directFanCheck.valid) {
+    awaitingPhoneForForgotChats.delete(chatId);
+    awaitingAdminInput.delete(chatId);
+    await runFanOtpRequest(chatId, directFanCheck.digits, user.language, userMeta);
+    return;
+  }
+
+  // Handle interactive Admin Add / Remove / AddUser / News broadcast inputs
   if (isAdmin && awaitingAdminInput.has(chatId)) {
     const isMenuTap =
       text.includes('My Points') ||
       text.includes('ፖይንቴ') ||
+      text.includes('Buy Points') ||
+      text.includes('ፖይንት ይግዙ') ||
       text.includes('Forgot FAN') ||
       text.includes('ረሳሁ') ||
       text.includes('Language') ||
       text.includes('ቋንቋ') ||
       text.includes('Help') ||
       text.includes('እገዛ') ||
-      text.includes('Request Points') ||
-      text.includes('ፖይንት ጠይቅ') ||
+      text.includes('My ID') ||
+      text.includes('የእኔ ID') ||
       text.includes('Get Fayda PDF') ||
       text.includes('Fayda PDF አውርድ') ||
       text.includes('Downloaded IDs') ||
@@ -1768,6 +2141,48 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       text.startsWith('/');
     if (!isMenuTap) {
       const pending = awaitingAdminInput.get(chatId)!;
+      if (pending.mode === 'news') {
+        awaitingAdminInput.delete(chatId);
+        const result = await broadcastNewsToUsers({ text });
+        const summary =
+          result.totalTargets === 0
+            ? user.language === 'am'
+              ? '⚠️ ገና የተመዘገቡ ተጠቃሚዎች የሉም። በመጀመሪያ ተጠቃሚ በUser ID ይጨምሩ።'
+              : '⚠️ No registered users to broadcast to yet. Add users by ID first.'
+            : user.language === 'am'
+              ? `✅ *ኒውስ ተልኳል!*\n• የተላከላቸው: *${result.sentCount}/${result.totalTargets}* ተጠቃሚዎች${result.failedCount ? `\n• ያልተሳካ: *${result.failedCount}*` : ''}`
+              : `✅ *News Broadcast Sent!*\n• Delivered: *${result.sentCount}/${result.totalTargets}* users${result.failedCount ? `\n• Failed: *${result.failedCount}*` : ''}`;
+        const home = buildAdminHomePayload(user.language);
+        await sendTelegramMessage(chatId, summary, home.replyMarkup);
+        return;
+      }
+
+      if (pending.mode === 'adduser') {
+        const parts = text.split(/\s+/);
+        const targetChatId = parts[0] || '';
+        const amount = parts[1] !== undefined ? Math.floor(Number(parts[1])) : 0;
+        if (!/^-?\d{5,20}$/.test(targetChatId) || !Number.isFinite(amount) || amount < 0 || amount > 10000) {
+          await sendTelegramMessage(
+            chatId,
+            user.language === 'am'
+              ? '❌ ፎርማት: `CHAT_ID` ወይም `CHAT_ID ፖይንት` (ለምሳሌ `123456789 5`)። ለመሰረዝ `/cancel` ይላኩ።'
+              : '❌ Format: `CHAT_ID` or `CHAT_ID POINTS` (e.g. `123456789 5`), or send `/cancel`.',
+            getMainReplyKeyboard(user.language, chatId)
+          );
+          return;
+        }
+        awaitingAdminInput.delete(chatId);
+        const { user: added, created, notified } = await addOrRegisterUserAndNotify(targetChatId, amount);
+        const note = created
+          ? `✅ *Registered* *${safeMdText(added.displayName)}* (\`${targetChatId}\`) with *${added.points} pts*${notified ? ' · User notified' : ''}`
+          : amount > 0
+            ? `✅ *Added +${amount} pts* to *${safeMdText(added.displayName)}* (now *${added.points}* left)${notified ? ' · User notified' : ''}`
+            : `ℹ️ *${safeMdText(added.displayName)}* (\`${targetChatId}\`) is already registered (*${added.points}* pts).`;
+        const view = buildAdminUserDetailPayload(user.language, targetChatId, note);
+        await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+        return;
+      }
+
       if (pending.targetChatId) {
         const amount = Math.floor(Number(text));
         if (!Number.isFinite(amount) || amount < 1 || amount > 10000) {
@@ -1823,16 +2238,19 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     awaitingAdminInput.delete(chatId);
   }
 
-  if (text === '/id' || text.includes('My ID') || text.includes('መለያዬ')) {
+  if (text === '/id' || text.includes('My ID') || text.includes('የእኔ ID') || text.includes('መለያዬ')) {
     await sendTelegramMessage(
       chatId,
-      `🆔 Your Telegram Chat ID is:\n\`${chatId}\``,
+      user.language === 'am'
+        ? `🆔 የእርስዎ User ID:\n\`${chatId}\``
+        : `🆔 Your User ID is:\n\`${chatId}\``,
       getMainReplyKeyboard(user.language, chatId)
     );
     return;
   }
 
   if (text.includes('My Points') || text.includes('ፖይንቴ') || text.includes('Dashboard') || text.includes('ዳሽቦርድ')) {
+    awaitingPhoneForForgotChats.delete(chatId);
     if (isAdmin && text.includes('አድሚን')) {
       const view = buildAdminHomePayload(user.language);
       await sendTelegramMessage(chatId, view.text, view.replyMarkup);
@@ -1843,6 +2261,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
   }
 
   if (text === '/balance') {
+    awaitingPhoneForForgotChats.delete(chatId);
     if (!isAdmin) {
       await sendTelegramMessage(chatId, formatAccountSummary(user), getMainReplyKeyboard(user.language, chatId));
       return;
@@ -1866,8 +2285,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     await sendTelegramMessage(
       chatId,
       user.language === 'am'
-        ? '🔎 *FAN / FIN ረሳሁ*\n\nየተመዘገቡበትን ስልክ ቁጥር ብቻ ይላኩ (ለምሳሌ፡ `0911223344` ወይም `0711223344`)።\nለመሰረዝ `/menu` ይጫኑ።'
-        : '🔎 *Forgot FAN / FIN*\n\nSend your registered Ethiopian phone number only (for example: `0911223344` or `0711223344`).\nSend `/menu` to cancel.',
+        ? '🔎 *FAN ረሳሁ*\n\nየተመዘገቡበትን ስልክ ቁጥር ብቻ ይላኩ (ለምሳሌ፡ `0911223344` ወይም `0711223344`)።\nወይም 16-አሃዝ *FAN* ቁጥርዎን ካለዎት በቀጥታ ይላኩ።'
+        : '🔎 *Forgot FAN*\n\nSend your registered Ethiopian phone number (e.g. `0911223344` or `0711223344`), or send your 16-digit *FAN* directly anytime.',
       getMainReplyKeyboard(user.language, chatId)
     );
     return;
@@ -1890,6 +2309,18 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
+  if (
+    text === '/buy' ||
+    text.includes('Buy Points') ||
+    text.includes('ፖይንት ይግዙ') ||
+    text.includes('Request Points') ||
+    text.includes('ፖይንት ጠይቅ')
+  ) {
+    awaitingPhoneForForgotChats.delete(chatId);
+    await handlePointsRequest(chatId, user);
+    return;
+  }
+
   if (text.includes('Help') || text.includes('እገዛ')) {
     awaitingPhoneForForgotChats.delete(chatId);
     await sendTelegramMessage(
@@ -1897,20 +2328,20 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       user.language === 'am'
         ? [
             '📖 *የቦቱ ቁልፎች እና አጠቃቀም*',
-            '• *🪪 Fayda PDF አውርድ* — 16-አሃዝ FAN ወይም 12-አሃዝ FIN ልከው PDF ያውርዱ',
-            '• *🔎 FAN / FIN ረሳሁ* — በስልክ ቁጥር FAN/FIN ለማግኘት',
-            '• *⭐ ፖይንቴ* — ቀሪ ፖይንት እና Chat ID ለማየት',
-            '• *➕ ፖይንት ጠይቅ* — ፖይንት ሲያልቅ አድሚኑን ለማነጋገር',
-            '• *✅ የተወረዱ IDs* — ቀድሞ ያወረዷቸውን IDs ለማየት',
+            '• *🪪 Fayda PDF አውርድ* — 16-አሃዝ *FAN* ቁጥር ብቻ ልከው PDF ያውርዱ',
+            '• *🔎 FAN ረሳሁ* — በስልክ ቁጥር FAN ለማግኘት',
+            '• *⭐ ፖይንቴ* — ቀሪ ፖይንትዎን እና መለያዎን ለማየት',
+            '• *💳 ፖይንት ይግዙ* — ተጨማሪ ፖይንት ከአድሚኑ ለመግዛት/ለመጠየቅ',
+            '• *✅ የተወረዱ IDs* — ቀድሞ ያወረዷቸውን FANs ለማየት (ነፃ ድጋሚ ውርድ)',
             '• *🌐 ቋንቋ* — በአማርኛ እና በእንግሊዝኛ ለመቀየር',
           ].join('\n')
         : [
             '📖 *Bot Controls Guide*',
-            '• *🪪 Get Fayda PDF* — send your 16-digit FAN or 12-digit FIN to get your PDF',
-            '• *🔎 Forgot FAN / FIN* — recover FAN/FIN using your phone number',
-            '• *⭐ My Points* — check remaining points, downloads, and Chat ID',
-            '• *➕ Request Points* — contact the admin when you hit 0 points',
-            '• *✅ Downloaded IDs* — view already-verified IDs (free re-download)',
+            '• *🪪 Get Fayda PDF* — send your 16-digit *FAN* number to get your PDF',
+            '• *🔎 Forgot FAN* — recover your FAN using your phone number',
+            '• *⭐ My Points* — check remaining points and downloads',
+            '• *💳 Buy Points* — buy/request more points from the admin',
+            '• *✅ Downloaded IDs* — view already-verified FANs (free re-download)',
             '• *🌐 Language* — switch between English and Amharic',
           ].join('\n'),
       getMainReplyKeyboard(user.language, chatId)
@@ -1918,19 +2349,13 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
-  if (text.includes('Request Points') || text.includes('ፖይንት ጠይቅ') || text.includes('Buy Points') || text.includes('ነጥብ ይግዙ')) {
-    awaitingPhoneForForgotChats.delete(chatId);
-    await handlePointsRequest(chatId, user);
-    return;
-  }
-
-  if (text.includes('Get Fayda PDF') || text.includes('Fayda PDF አውርድ') || text.includes('Send FAN') || text.includes('FAN እና FIN') || text.includes('PDF 1')) {
+  if (text.includes('Get Fayda PDF') || text.includes('Fayda PDF አውርድ') || text.includes('Send FAN') || text.includes('PDF 1')) {
     awaitingPhoneForForgotChats.delete(chatId);
     await sendTelegramMessage(
       chatId,
       user.language === 'am'
-        ? '🪪 እባክዎ 16-አሃዝ *FAN* ወይም 12-አሃዝ *FIN* ቁጥርዎን ይላኩ።'
-        : '🪪 Please send your 16-digit *FAN* or 12-digit *FIN* number.',
+        ? '🪪 እባክዎ ባለ *16-አሃዝ FAN* ቁጥርዎን ይላኩ።'
+        : '🪪 Please send your *16-digit FAN* number.',
       getMainReplyKeyboard(user.language, chatId)
     );
     return;
@@ -2017,15 +2442,9 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         return;
       }
 
-      // Now that OTP is actually verified and the PDF buffer is ready, update status and upload PDF
+      // Send PDF immediately without extra intermediate message round-trip delays
       sendTelegramChatActionBackground(chatId, 'upload_document');
-      if (statusMsgId) {
-        void editTelegramMessageText(
-          chatId,
-          statusMsgId,
-          user.language === 'am' ? '✅ OTP ተረጋግጧል! PDF በመላክ ላይ...' : '✅ OTP verified! Generating your PDF...'
-        ).catch(() => false);
-      }
+      deleteTelegramMessageBackground(chatId, statusMsgId);
 
       await sendTelegramDocument(
         chatId,
@@ -2034,14 +2453,13 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
         res.messages[0],
         getMainReplyKeyboard(user.language, chatId)
       );
-      deleteTelegramMessageBackground(chatId, statusMsgId);
     } finally {
       inFlightFanOtpChats.delete(chatId);
     }
     return;
   }
 
-  // Check if text is a 12-digit FIN or 16-digit FAN — fire OTP API immediately in parallel with status message
+  // Fallback check if text is a 16-digit FAN — fire OTP API immediately
   const fanCheck = validateFanOrFin(text);
   if (fanCheck.valid) {
     await runFanOtpRequest(chatId, fanCheck.digits, user.language, userMeta);
