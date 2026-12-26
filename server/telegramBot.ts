@@ -737,12 +737,24 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n');
 
-  const rawAppUrl =
-    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-      ? process.env.APP_URL
-      : process.env.RENDER_EXTERNAL_URL || '';
-  const cleanAppUrl = rawAppUrl.trim().replace(/\/+$/, '');
-  const webAppRow = cleanAppUrl.startsWith('https://')
+  const botLink = cachedBotInfo?.username ? `https://t.me/${cachedBotInfo.username}` : '';
+  const botLinkLine = botLink
+    ? lang === 'am'
+      ? `• 🔗 ቦት ሊንክ: \`${botLink}\``
+      : `• 🔗 Bot Link: \`${botLink}\``
+    : '';
+  const finalText = botLinkLine ? `${text}\n${botLinkLine}` : text;
+
+  const candidateUrls = [
+    process.env.PUBLIC_APP_URL,
+    process.env.RENDER_EXTERNAL_URL,
+    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL' ? process.env.APP_URL : '',
+  ];
+  const cleanAppUrl =
+    candidateUrls
+      .map((v) => (v || '').trim().replace(/\/+$/, ''))
+      .find((u) => u.startsWith('https://') && !/^https:\/\/ais-(?:dev|pre)-/i.test(u)) || '';
+  const webAppRow = cleanAppUrl
     ? [
         [
           {
@@ -791,7 +803,7 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
     ],
   };
 
-  return { text, replyMarkup };
+  return { text: finalText, replyMarkup };
 }
 
 type AdminReportPeriod = 'daily' | 'weekly' | 'monthly';
@@ -3057,7 +3069,14 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
-  if (text === '/start' || text === '/menu' || text === '🔙 Back') {
+  if (
+    text === '/start' ||
+    text.startsWith('/start ') ||
+    text.startsWith('/start@') ||
+    text === '/menu' ||
+    text.startsWith('/menu@') ||
+    text === '🔙 Back'
+  ) {
     awaitingAdminInput.delete(chatId);
     awaitingPhoneForForgotChats.delete(chatId);
     awaitingPaymentProofChats.delete(chatId);

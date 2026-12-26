@@ -46,6 +46,7 @@ export default function App() {
   const [monthlySummaries, setMonthlySummaries] = useState<ActivityMonthSummary[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
   const [isMiniApp, setIsMiniApp] = useState(false);
+  const [miniAppAuthorizing, setMiniAppAuthorizing] = useState(false);
   const [miniAppError, setMiniAppError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,6 +70,7 @@ export default function App() {
       webApp?.expand?.();
     }
     if (initData) {
+      setMiniAppAuthorizing(true);
       void fetch('/api/auth/telegram-webapp', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -85,6 +87,9 @@ export default function App() {
         })
         .catch(() => {
           setMiniAppError('Could not verify Telegram session.');
+        })
+        .finally(() => {
+          setMiniAppAuthorizing(false);
         });
     }
   }, []);
@@ -306,33 +311,45 @@ export default function App() {
   if (isMiniApp) {
     return (
       <div className="min-h-screen bg-[#f4f7fa] text-slate-900">
-        {miniAppError && !adminAuthenticated && (
-          <div className="mx-4 mt-4 px-4 py-3 rounded-2xl bg-rose-50 text-rose-800 text-sm">
-            {miniAppError}
+        {miniAppAuthorizing && !adminAuthenticated ? (
+          <div className="min-h-screen flex items-center justify-center p-6">
+            <div className="bg-white rounded-2xl shadow-sm p-8 text-center max-w-xs w-full">
+              <div className="w-10 h-10 rounded-full border-2 border-sky-600 border-t-transparent animate-spin mx-auto mb-4" />
+              <p className="text-sm font-bold text-slate-900">FAYDA ADMIN</p>
+              <p className="text-xs text-slate-500 mt-1">Opening dashboard...</p>
+            </div>
           </div>
+        ) : (
+          <>
+            {miniAppError && !adminAuthenticated && (
+              <div className="mx-4 mt-4 px-4 py-3 rounded-2xl bg-rose-50 text-rose-800 text-sm">
+                {miniAppError}
+              </div>
+            )}
+            <AdminDashboard
+              users={users}
+              pdfs={pdfs}
+              pointRequests={pointRequests}
+              settings={settings}
+              stats={stats}
+              dailySummaries={dailySummaries}
+              monthlySummaries={monthlySummaries}
+              loading={adminLoading}
+              adminAuthenticated={adminAuthenticated}
+              claimRequired={Boolean(status?.adminClaimRequired)}
+              isMiniApp
+              onRequireAuth={() => setAuthModalOpen(true)}
+              onRefresh={fetchAdminOverview}
+              onAdjustPoints={handleAdjustPoints}
+              onAddUser={handleAddUser}
+              onRemoveUser={handleRemoveUser}
+              onBroadcastNews={handleBroadcastNews}
+              onResolveRequest={handleResolveRequest}
+              onSaveSettings={handleSaveSettings}
+              onFetchProof={handleFetchProof}
+            />
+          </>
         )}
-        <AdminDashboard
-          users={users}
-          pdfs={pdfs}
-          pointRequests={pointRequests}
-          settings={settings}
-          stats={stats}
-          dailySummaries={dailySummaries}
-          monthlySummaries={monthlySummaries}
-          loading={adminLoading}
-          adminAuthenticated={adminAuthenticated}
-          claimRequired={Boolean(status?.adminClaimRequired)}
-          isMiniApp
-          onRequireAuth={() => setAuthModalOpen(true)}
-          onRefresh={fetchAdminOverview}
-          onAdjustPoints={handleAdjustPoints}
-          onAddUser={handleAddUser}
-          onRemoveUser={handleRemoveUser}
-          onBroadcastNews={handleBroadcastNews}
-          onResolveRequest={handleResolveRequest}
-          onSaveSettings={handleSaveSettings}
-          onFetchProof={handleFetchProof}
-        />
         <AdminAuthModal
           open={authModalOpen}
           claimRequired={Boolean(status?.adminClaimRequired)}
