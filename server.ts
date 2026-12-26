@@ -11,13 +11,16 @@ import {
   PROOFS_DIR,
   appendCreditLog,
   createPointRequest,
+  exportStoreBackup,
   formatAddisDayLabel,
   formatAddisMonthLabel,
   getOrCreateUser,
+  getTelegramDownloadTotals,
   hashSecret,
   isAdminChatId,
   loadStore,
   maskFan,
+  mergeRestoreStoreBackup,
   registerUserByAdmin,
   removeUserByAdmin,
   saveStore,
@@ -130,7 +133,14 @@ function verifyAdminPasscode(passcode: string): boolean {
 async function createApp(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '1mb' }));
+  const defaultJsonParser = express.json({ limit: '1mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/admin/restore') {
+      next();
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -624,6 +634,7 @@ async function createApp(): Promise<void> {
       (sum, u) => sum + (u.isAdmin ? 0 : (u.balanceEtb ?? u.points * (u.pdfPriceEtb || 15))),
       0
     );
+    const totals = getTelegramDownloadTotals(store);
     const stats = {
       totalUsers: telegramUsers.length,
       allUsersIncludingSimulator: users.length,
@@ -631,8 +642,8 @@ async function createApp(): Promise<void> {
       activeUsersWithPoints: telegramUsers.filter((u) => u.isAdmin || u.points > 0).length,
       pendingRequests: store.pointRequests.filter((r) => r.status === 'pending').length,
       totalPointsInCirculation: telegramUsers.reduce((sum, u) => sum + (u.isAdmin ? 0 : u.points), 0),
-      totalPdfsDelivered: store.pdfRecords.length,
-      totalDownloadsUsed: users.reduce((sum, u) => sum + u.downloadsUsed, 0),
+      totalPdfsDelivered: Math.max(store.pdfRecords.filter((r) => r.chatId !== 'web-console').length, totals.totalAllTimePdfs),
+      totalDownloadsUsed: totals.totalAllTimePdfs,
       pdfsToday,
       pdfsWeek,
       pdfsMonth,
@@ -650,6 +661,23 @@ async function createApp(): Promise<void> {
       dailySummaries,
       monthlySummaries,
     });
+  });
+
+  app.get('/api/admin/backup', requireAdmin, (_req, res) => {
+    const backup = exportStoreBackup();
+    const stamp = toAddisDateKey() || new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Content-Disposition', `attachment; filename="fayda-backup-${stamp}.json"`);
+    res.send(JSON.stringify(backup, null, 2));
+  });
+
+  app.post('/api/admin/restore', express.json({ limit: '10mb' }), requireAdmin, (req, res) => {
+    try {
+      const result = mergeRestoreStoreBackup(req.body);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid backup payload.' });
+    }
   });
 
   app.post('/api/admin/settings', requireAdmin, (req, res) => {

@@ -3,6 +3,7 @@ import {
   Calendar,
   Check,
   CreditCard,
+  Download,
   FileText,
   Gem,
   Home,
@@ -21,6 +22,7 @@ import {
   Star,
   Trash2,
   Trophy,
+  Upload,
   User,
   UserPlus,
   Users,
@@ -74,6 +76,10 @@ interface AdminDashboardProps {
     settings: StoreSettings
   ) => Promise<{ ok: boolean; error?: string }>;
   onFetchProof: (requestId: string) => Promise<string | null>;
+  onExportBackup?: () => Promise<{ ok: boolean; error?: string }>;
+  onRestoreBackup?: (
+    file: File
+  ) => Promise<{ ok: boolean; error?: string; usersMerged?: number; pdfsMerged?: number; totalAllTimePdfs?: number }>;
 }
 
 type AdminTab = 'home' | 'users' | 'news';
@@ -140,6 +146,8 @@ export default function AdminDashboard({
   onResolveRequest,
   onSaveSettings,
   onFetchProof,
+  onExportBackup,
+  onRestoreBackup,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('home');
   const [query, setQuery] = useState('');
@@ -743,7 +751,7 @@ export default function AdminDashboard({
                         </div>
                         <div className="text-right shrink-0">
                           <p className="text-lg font-bold text-sky-600 tabular-nums leading-tight">
-                            {adm.downloadsUsed}
+                            {totalPdfs}
                           </p>
                           <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
                             PDFs
@@ -796,6 +804,7 @@ export default function AdminDashboard({
                             </p>
                             <p className="text-xs text-slate-500 font-mono truncate">
                               ID: {u.chatId} · {u.points} pts
+                              {(u.todayPdfs ?? 0) > 0 ? ` · Today: +${u.todayPdfs}` : ''}
                             </p>
                           </div>
                         </div>
@@ -1318,6 +1327,75 @@ export default function AdminDashboard({
                 </div>
               </form>
             </section>
+
+            {(onExportBackup || onRestoreBackup) && (
+              <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 space-y-4">
+                <div>
+                  <h4 className="text-base font-bold text-slate-900">Data Backup &amp; Restore</h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Save all users, balances, today&apos;s downloads, and all-time PDF counts before deploying updates. Restoring merges counts without resetting newer downloads. You can also send <span className="font-mono font-semibold text-slate-700">/backup</span> to the bot on Telegram.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  {onExportBackup && (
+                    <button
+                      type="button"
+                      disabled={busyKey === 'backup-export'}
+                      onClick={async () => {
+                        setBusyKey('backup-export');
+                        setFeedback(null);
+                        try {
+                          const res = await onExportBackup();
+                          setFeedback(
+                            res.ok
+                              ? { kind: 'ok', text: 'Backup file downloaded.' }
+                              : { kind: 'err', text: res.error || 'Export failed.' }
+                          );
+                        } finally {
+                          setBusyKey(null);
+                        }
+                      }}
+                      className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-4 h-4" />
+                      {busyKey === 'backup-export' ? 'Exporting...' : 'Download Backup'}
+                    </button>
+                  )}
+                  {onRestoreBackup && (
+                    <label className="px-4 py-2.5 min-h-[44px] text-sm font-semibold text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap">
+                      <Upload className="w-4 h-4" />
+                      {busyKey === 'backup-restore' ? 'Restoring...' : 'Restore / Merge Backup'}
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        className="sr-only"
+                        disabled={busyKey === 'backup-restore'}
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          setBusyKey('backup-restore');
+                          setFeedback(null);
+                          try {
+                            const res = await onRestoreBackup(file);
+                            setFeedback(
+                              res.ok
+                                ? {
+                                    kind: 'ok',
+                                    text: `Merged ${res.usersMerged ?? 0} users and ${res.pdfsMerged ?? 0} PDF records. All-Time total: ${res.totalAllTimePdfs ?? 0}.`,
+                                  }
+                                : { kind: 'err', text: res.error || 'Restore failed.' }
+                            );
+                          } finally {
+                            setBusyKey(null);
+                          }
+                        }}
+                      />
+                    </label>
+                  )}
+                </div>
+              </section>
+            )}
           </div>
         )}
       </div>

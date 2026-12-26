@@ -15,13 +15,17 @@ import {
   PROOFS_DIR,
   appendCreditLog,
   createPointRequest,
+  exportStoreBackup,
   formatAddisDayLabel,
   formatAddisMonthLabel,
   getAdminChatIds,
   getOrCreateUser,
+  getTelegramDownloadTotals,
   isAdminChatId,
   loadStore,
   maskFan,
+  mergeRestoreStoreBackup,
+  recordPdfDownload,
   registerUserByAdmin,
   removeUserByAdmin,
   saveStore,
@@ -284,6 +288,34 @@ export async function sendTelegramDocument(
   }
   if (!attempt.ok || !attempt.data.ok) {
     throw new Error(attempt.data.description || `Telegram sendDocument failed (${attempt.status})`);
+  }
+}
+
+async function sendTelegramJsonDocument(
+  chatId: string,
+  jsonText: string,
+  fileName: string,
+  caption: string
+): Promise<void> {
+  const token = getBotToken();
+  if (!token) {
+    throw new Error('TELEGRAM_BOT_TOKEN is not configured.');
+  }
+  const form = new FormData();
+  form.append('chat_id', chatId);
+  form.append('caption', caption);
+  form.append(
+    'document',
+    new Blob([Buffer.from(jsonText, 'utf-8')], { type: 'application/json' }),
+    fileName
+  );
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendDocument`, {
+    method: 'POST',
+    body: form,
+  });
+  const data = (await res.json()) as { ok: boolean; description?: string };
+  if (!res.ok || !data.ok) {
+    throw new Error(data.description || `Telegram backup upload failed (${res.status})`);
   }
 }
 
@@ -613,23 +645,17 @@ function getAllTelegramUsers(): BotUser[] {
 }
 
 function getPeriodPdfStats() {
-  const store = loadStore();
-  const todayKey = toAddisDateKey();
-  const currentMonthKey = toAddisMonthKey();
-  const weekStartKey = toAddisDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
-  let pdfsToday = 0;
-  let pdfsWeek = 0;
-  let pdfsMonth = 0;
-
-  for (const rec of store.pdfRecords) {
-    const dKey = toAddisDateKey(rec.createdAt);
-    const mKey = toAddisMonthKey(rec.createdAt);
-    if (!dKey || !mKey) continue;
-    if (dKey === todayKey) pdfsToday += 1;
-    if (dKey >= weekStartKey && dKey <= todayKey) pdfsWeek += 1;
-    if (mKey === currentMonthKey) pdfsMonth += 1;
-  }
-  return { todayKey, currentMonthKey, weekStartKey, pdfsToday, pdfsWeek, pdfsMonth };
+  const totals = getTelegramDownloadTotals();
+  return {
+    todayKey: totals.todayKey,
+    currentMonthKey: totals.currentMonthKey,
+    weekStartKey: totals.weekStartKey,
+    pdfsToday: totals.pdfsToday,
+    pdfsWeek: totals.pdfsWeek,
+    pdfsMonth: totals.pdfsMonth,
+    totalAllTimePdfs: totals.totalAllTimePdfs,
+    todayByChat: totals.todayByChat,
+  };
 }
 
 function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: Record<string, unknown> } {
@@ -641,14 +667,16 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
   const totalPoints = nonAdminUsers.reduce((sum, u) => sum + u.points, 0);
   const totalPointsUsed = tgUsers.reduce((sum, u) => sum + u.verifiedFans.length, 0);
   const pendingRequests = store.pointRequests.filter((r) => r.status === 'pending').length;
-  const { todayKey, pdfsToday, pdfsWeek, pdfsMonth } = getPeriodPdfStats();
+  const { pdfsToday, pdfsWeek, pdfsMonth, totalAllTimePdfs, todayByChat } = getPeriodPdfStats();
 
-  const todayByChat = new Map<string, number>();
-  for (const rec of store.pdfRecords) {
-    if (toAddisDateKey(rec.createdAt) === todayKey) {
-      todayByChat.set(rec.chatId, (todayByChat.get(rec.chatId) || 0) + 1);
-    }
-  }
+  // Merge active Telegram users with any historical top downloaders so removed users never disappear from history
+  const rankedUsers = [...tgUsers].sort((a, b) => {
+    if (b.downloadsUsed !== a.downloadsUsed) return b.downloadsUsed - a.downloadsUsed;
+    const aAdm = isAdminChatId(a.chatId) ? 1 : 0;
+    const bAdm = isAdminChatId(b.chatId) ? 1 : 0;
+    if (aAdm !== bAdm) return bAdm - aAdm;
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
 
   const sortedUsers = [...tgUsers].sort((a, b) => {
     const aAdm = isAdminChatId(a.chatId) ? 1 : 0;
@@ -656,6 +684,19 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
     if (aAdm !== bAdm) return bAdm - aAdm;
     if (b.downloadsUsed !== a.downloadsUsed) return b.downloadsUsed - a.downloadsUsed;
     return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
+
+  const topDownloaders = rankedUsers.filter((u) => u.downloadsUsed > 0).slice(0, 5);
+  const topDownloaderLines = topDownloaders.map((u, idx) => {
+    const todayPdfs = todayByChat.get(u.chatId) || 0;
+    const cleanName = safeMdText(u.displayName || `User ${u.chatId}`);
+    const todaySuffix =
+      todayPdfs > 0
+        ? lang === 'am'
+          ? ` (ዛሬ: *+${todayPdfs}*)`
+          : ` (Today: *+${todayPdfs}*)`
+        : '';
+    return `${idx + 1}. *${cleanName}* (\`${u.chatId}\`) — *${u.downloadsUsed}* PDF${todaySuffix}`;
   });
 
   const maxListed = 20;
@@ -698,23 +739,34 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
   }
 
   const divider = '━━━━━━━━━━━━━━━━';
+  const topSection =
+    topDownloaderLines.length > 0
+      ? [
+          divider,
+          lang === 'am' ? '💎 *Recent Top Users (ጠቅላላ + ዛሬ)*' : '💎 *Recent Top Users (All-Time + Today)*',
+          ...topDownloaderLines,
+        ].join('\n')
+      : '';
+
   const text =
     lang === 'am'
       ? [
           '🛠 *የአድሚን ዳሽቦርድ (Admin)*',
           divider,
           `📅 *ዛሬ:* *${pdfsToday}* PDF  ·  📆 *7 ቀን:* *${pdfsWeek}*`,
-          `🗓 *ወር:* *${pdfsMonth}* PDF  ·  📄 *ጠቅላላ:* *${store.pdfRecords.length}*`,
+          `🗓 *ወር:* *${pdfsMonth}* PDF  ·  📄 *ጠቅላላ (All-Time):* *${totalAllTimePdfs}*`,
           '',
           `👥 ተጠቃሚዎች: *${nonAdminUsers.length}*  (✅ *${activeWithPoints}* · 🚫 *${outOfPoints}*)`,
           `⭐ ቀሪ ፖይንት: *${totalPoints} pts*  ·  📊 ጥቅም ላይ የዋለ: *${totalPointsUsed} pts*`,
           `📩 የፖይንት ጥያቄ: *${pendingRequests}*  ·  🎁 ቦነስ: *${store.settings.starterPoints} pts*`,
+          ...(topSection ? [topSection] : []),
           divider,
           `📋 *የተጠቃሚዎች ዝርዝር (${sortedUsers.length})*`,
           '',
           userLines.join('\n\n'),
           divider,
           '• `/report` — ዕለታዊ / ሳምንታዊ / ወርሃዊ',
+          '• `/backup` — የሁሉም ዳታ ባካፕ (Export JSON)',
           '• `/news መልእክት` — ለሁሉም መልእክት መላክ',
           '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n')
@@ -722,17 +774,19 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '🛠 *Admin Dashboard (Owner Only)*',
           divider,
           `📅 *Today:* *${pdfsToday}* PDF  ·  📆 *7 Days:* *${pdfsWeek}*`,
-          `🗓 *Month:* *${pdfsMonth}* PDF  ·  📄 *All-Time:* *${store.pdfRecords.length}*`,
+          `🗓 *Month:* *${pdfsMonth}* PDF  ·  📄 *All-Time:* *${totalAllTimePdfs}*`,
           '',
           `👥 Users: *${nonAdminUsers.length}*  (✅ *${activeWithPoints}* · 🚫 *${outOfPoints}*)`,
           `⭐ Points Left: *${totalPoints} pts*  ·  📊 Used: *${totalPointsUsed} pts*`,
           `📩 Pending Requests: *${pendingRequests}*  ·  🎁 Starter: *${store.settings.starterPoints} pts*`,
+          ...(topSection ? [topSection] : []),
           divider,
           `📋 *Users & Downloads (${sortedUsers.length})*`,
           '',
           userLines.join('\n\n'),
           divider,
           '• `/report` — Daily / Weekly / Monthly',
+          '• `/backup` — Export full backup JSON',
           '• `/news Message` — Broadcast to all users',
           '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n');
@@ -2369,9 +2423,7 @@ export async function verifyOtpAndCreatePdf(
       }
       user.verifiedFans.push(session.fan);
     }
-    user.downloadsUsed += 1;
-    user.updatedAt = new Date().toISOString();
-
+    const nowIso = new Date().toISOString();
     const record: PdfRecord = {
       id: recordId,
       chatId,
@@ -2380,13 +2432,9 @@ export async function verifyOtpAndCreatePdf(
       fileName,
       fileSizeBytes: buffer.length,
       pointsDeducted,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
     };
-    store.pdfRecords.unshift(record);
-    if (store.pdfRecords.length > 5000) {
-      store.pdfRecords.length = 5000;
-    }
-    saveStore(store);
+    recordPdfDownload(store, record);
 
     const lowBalanceNote =
       !isAdmin && !isRedownload && user.points === 0
@@ -3050,6 +3098,36 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
+  // Handle admin uploading a JSON backup document to merge-restore users and PDF totals
+  if (
+    isAdmin &&
+    msg.document &&
+    (msg.document.mime_type === 'application/json' ||
+      (msg.document.file_name && msg.document.file_name.toLowerCase().endsWith('.json')))
+  ) {
+    try {
+      const fetched = await fetchTelegramFileBuffer(msg.document.file_id);
+      if (!fetched || !fetched.buffer) {
+        await sendTelegramMessage(chatId, '❌ Could not download the backup file from Telegram.');
+        return;
+      }
+      const parsed = JSON.parse(fetched.buffer.toString('utf-8')) as unknown;
+      const result = mergeRestoreStoreBackup(parsed);
+      const home = buildAdminHomePayload(user.language);
+      const summary =
+        user.language === 'am'
+          ? `✅ *ባካፕ በተሳካ ሁኔታ ተጨምሯል (Merged)*\n• ተጠቃሚዎች: *${result.usersMerged}*\n• አዲስ PDF መዝገቦች: *${result.pdfsMerged}*\n• ጠቅላላ PDF (All-Time): *${result.totalAllTimePdfs}* (ዛሬ: *${result.pdfsToday}*)`
+          : `✅ *Backup Merged Successfully*\n• Users merged: *${result.usersMerged}*\n• New PDF records: *${result.pdfsMerged}*\n• All-Time PDFs: *${result.totalAllTimePdfs}* (Today: *${result.pdfsToday}*)`;
+      await sendTelegramMessage(chatId, summary, home.replyMarkup);
+    } catch (err) {
+      await sendTelegramMessage(
+        chatId,
+        `❌ Backup restore failed: ${err instanceof Error ? err.message : 'Invalid JSON file.'}`
+      );
+    }
+    return;
+  }
+
   // Handle payment transfer screenshot upload (photo or image document) for non-admin users
   if (!isAdmin && (largestPhoto || imageDocument)) {
     const fileId = largestPhoto ? largestPhoto.file_id : imageDocument!.file_id;
@@ -3098,6 +3176,27 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     awaitingPhoneForForgotChats.delete(chatId);
     const view = buildAdminActivityReportPayload(user.language, 'daily', 0);
     await sendTelegramMessage(chatId, view.text, view.replyMarkup);
+    return;
+  }
+
+  if (isAdmin && text === '/backup') {
+    awaitingAdminInput.delete(chatId);
+    try {
+      const backup = exportStoreBackup();
+      const totals = getTelegramDownloadTotals();
+      const stamp = toAddisDateKey() || new Date().toISOString().slice(0, 10);
+      const fileName = `fayda-backup-${stamp}.json`;
+      const caption =
+        user.language === 'am'
+          ? `💾 Fayda Bot ባካፕ (${stamp})\nጠቅላላ PDF: ${totals.totalAllTimePdfs} | ዛሬ: ${totals.pdfsToday}\nይህን ፋይል መልሰው ሲልኩ ዳታው አይጠፋም።`
+          : `💾 Fayda Bot Backup (${stamp})\nAll-Time PDFs: ${totals.totalAllTimePdfs} | Today: ${totals.pdfsToday}\nSend this file back to the bot anytime to merge-restore.`;
+      await sendTelegramJsonDocument(chatId, JSON.stringify(backup, null, 2), fileName, caption);
+    } catch (err) {
+      await sendTelegramMessage(
+        chatId,
+        `❌ Backup export failed: ${err instanceof Error ? err.message : 'Unexpected error.'}`
+      );
+    }
     return;
   }
 

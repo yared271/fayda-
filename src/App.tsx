@@ -308,6 +308,69 @@ export default function App() {
     return URL.createObjectURL(blob);
   };
 
+  const handleExportBackup = async (): Promise<{ ok: boolean; error?: string }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch('/api/admin/backup', {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    if (!res.ok) {
+      return { ok: false, error: 'Could not export backup.' };
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fayda-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { ok: true };
+  };
+
+  const handleRestoreBackup = async (
+    file: File
+  ): Promise<{ ok: boolean; error?: string; usersMerged?: number; pdfsMerged?: number; totalAllTimePdfs?: number }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    let parsed: unknown;
+    try {
+      const text = await file.text();
+      parsed = JSON.parse(text);
+    } catch {
+      return { ok: false, error: 'Selected file is not valid JSON.' };
+    }
+    const res = await fetch('/api/admin/restore', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify(parsed),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      usersMerged?: number;
+      pdfsMerged?: number;
+      totalAllTimePdfs?: number;
+    };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not restore backup.' };
+    }
+    await fetchAdminOverview();
+    return {
+      ok: true,
+      usersMerged: data.usersMerged,
+      pdfsMerged: data.pdfsMerged,
+      totalAllTimePdfs: data.totalAllTimePdfs,
+    };
+  };
+
   if (isMiniApp) {
     return (
       <div className="min-h-screen bg-[#f4f7fa] text-slate-900">
@@ -347,6 +410,8 @@ export default function App() {
               onResolveRequest={handleResolveRequest}
               onSaveSettings={handleSaveSettings}
               onFetchProof={handleFetchProof}
+              onExportBackup={handleExportBackup}
+              onRestoreBackup={handleRestoreBackup}
             />
           </>
         )}
@@ -471,6 +536,8 @@ export default function App() {
               onResolveRequest={handleResolveRequest}
               onSaveSettings={handleSaveSettings}
               onFetchProof={handleFetchProof}
+              onExportBackup={handleExportBackup}
+              onRestoreBackup={handleRestoreBackup}
             />
           )}
 

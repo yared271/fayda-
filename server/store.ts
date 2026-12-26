@@ -75,6 +75,18 @@ export interface CreditLog {
   createdAt: string;
 }
 
+export interface HistoricalUserDownloads {
+  displayName: string;
+  username: string;
+  downloads: number;
+  updatedAt: string;
+}
+
+export interface HistoricalDownloadStats {
+  totalDownloads: number;
+  byUser: Record<string, HistoricalUserDownloads>;
+}
+
 export interface StoreState {
   adminPasswordHash: string | null;
   settings: StoreSettings;
@@ -84,13 +96,16 @@ export interface StoreState {
   pointRequests: PointRequest[];
   creditLogs: CreditLog[];
   claimedStarterBonusIds: Record<string, StarterBonusClaim>;
+  historicalStats: HistoricalDownloadStats;
 }
 
-export const DATA_DIR = path.resolve(process.cwd(), 'data');
+const CUSTOM_DATA_DIR = process.env.DATA_DIR?.trim();
+export const DATA_DIR = CUSTOM_DATA_DIR ? path.resolve(CUSTOM_DATA_DIR) : path.resolve(process.cwd(), 'data');
 export const PDF_DIR = path.resolve(DATA_DIR, 'pdfs');
 export const PROOFS_DIR = path.resolve(DATA_DIR, 'proofs');
 const STORE_PATH = path.resolve(DATA_DIR, 'bot-store.json');
 const BONUS_LEDGER_PATH = path.resolve(DATA_DIR, 'claimed-bonus-ids.json');
+const DOWNLOAD_TOTALS_PATH = path.resolve(DATA_DIR, 'download-totals.json');
 const DEFAULT_PDF_PRICE_ETB = 15;
 const DEFAULT_STARTER_POINTS = 2;
 
@@ -126,9 +141,91 @@ function writeBonusLedgerFile(ledger: Record<string, StarterBonusClaim>): void {
   fs.renameSync(tmpPath, BONUS_LEDGER_PATH);
 }
 
+function readDownloadTotalsFile(): HistoricalDownloadStats {
+  try {
+    if (!fs.existsSync(DOWNLOAD_TOTALS_PATH)) {
+      return { totalDownloads: 0, byUser: {} };
+    }
+    const raw = fs.readFileSync(DOWNLOAD_TOTALS_PATH, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<HistoricalDownloadStats>;
+    const byUser: Record<string, HistoricalUserDownloads> = {};
+    if (parsed.byUser && typeof parsed.byUser === 'object') {
+      for (const [id, entry] of Object.entries(parsed.byUser)) {
+        if (entry && typeof entry === 'object' && typeof entry.downloads === 'number' && Number.isFinite(entry.downloads)) {
+          byUser[id] = {
+            displayName: typeof entry.displayName === 'string' && entry.displayName ? entry.displayName : `User ${id}`,
+            username: typeof entry.username === 'string' && entry.username ? entry.username : `user_${id}`,
+            downloads: Math.max(0, Math.floor(entry.downloads)),
+            updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : new Date().toISOString(),
+          };
+        }
+      }
+    }
+    const sumUsers = Object.values(byUser).reduce((s, u) => s + u.downloads, 0);
+    const totalDownloads = Math.max(
+      sumUsers,
+      typeof parsed.totalDownloads === 'number' && Number.isFinite(parsed.totalDownloads)
+        ? Math.max(0, Math.floor(parsed.totalDownloads))
+        : 0
+    );
+    return { totalDownloads, byUser };
+  } catch {
+    return { totalDownloads: 0, byUser: {} };
+  }
+}
+
+function writeDownloadTotalsFile(stats: HistoricalDownloadStats): void {
+  ensureDirs();
+  const tmpPath = `${DOWNLOAD_TOTALS_PATH}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(stats, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, DOWNLOAD_TOTALS_PATH);
+}
+
+function mergeHistoricalStats(
+  a?: Partial<HistoricalDownloadStats>,
+  b?: Partial<HistoricalDownloadStats>
+): HistoricalDownloadStats {
+  const byUser: Record<string, HistoricalUserDownloads> = {};
+  const apply = (src?: Partial<HistoricalDownloadStats>) => {
+    if (!src?.byUser || typeof src.byUser !== 'object') return;
+    for (const [id, entry] of Object.entries(src.byUser)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const dl = typeof entry.downloads === 'number' && Number.isFinite(entry.downloads)
+        ? Math.max(0, Math.floor(entry.downloads))
+        : 0;
+      const existing = byUser[id];
+      const nextUpdated = typeof entry.updatedAt === 'string' ? entry.updatedAt : new Date().toISOString();
+      if (!existing) {
+        byUser[id] = {
+          displayName: typeof entry.displayName === 'string' && entry.displayName ? entry.displayName : `User ${id}`,
+          username: typeof entry.username === 'string' && entry.username ? entry.username : `user_${id}`,
+          downloads: dl,
+          updatedAt: nextUpdated,
+        };
+      } else {
+        existing.downloads = Math.max(existing.downloads, dl);
+        if (nextUpdated >= existing.updatedAt) {
+          if (entry.displayName) existing.displayName = entry.displayName;
+          if (entry.username) existing.username = entry.username;
+          existing.updatedAt = nextUpdated;
+        }
+      }
+    }
+  };
+  apply(a);
+  apply(b);
+  const sumUsers = Object.values(byUser).reduce((s, u) => s + u.downloads, 0);
+  const maxRawTotal = Math.max(
+    typeof a?.totalDownloads === 'number' && Number.isFinite(a.totalDownloads) ? Math.floor(a.totalDownloads) : 0,
+    typeof b?.totalDownloads === 'number' && Number.isFinite(b.totalDownloads) ? Math.floor(b.totalDownloads) : 0
+  );
+  return { totalDownloads: Math.max(sumUsers, maxRawTotal), byUser };
+}
+
 function createInitialState(): StoreState {
   const now = new Date().toISOString();
   const existingLedger = readBonusLedgerFile();
+  const existingTotals = readDownloadTotalsFile();
   return {
     adminPasswordHash: null,
     settings: {
@@ -143,7 +240,7 @@ function createInitialState(): StoreState {
         language: 'en',
         points: existingLedger['web-console'] ? 0 : DEFAULT_STARTER_POINTS,
         balanceEtb: existingLedger['web-console'] ? 0 : DEFAULT_STARTER_POINTS * DEFAULT_PDF_PRICE_ETB,
-        downloadsUsed: 0,
+        downloadsUsed: existingTotals.byUser['web-console']?.downloads || 0,
         pdfPriceEtb: DEFAULT_PDF_PRICE_ETB,
         lastFan: null,
         verifiedFans: [],
@@ -163,6 +260,7 @@ function createInitialState(): StoreState {
         pointsGranted: DEFAULT_STARTER_POINTS,
       },
     },
+    historicalStats: existingTotals,
   };
 }
 
@@ -195,6 +293,73 @@ function normalizeUserPoints(user: Partial<BotUser> & Pick<BotUser, 'chatId'>): 
   };
 }
 
+function reconcileDownloadTotals(state: StoreState): boolean {
+  let changed = false;
+  const pdfCountByChat = new Map<string, number>();
+  let telegramPdfRecordsCount = 0;
+
+  for (const rec of state.pdfRecords) {
+    pdfCountByChat.set(rec.chatId, (pdfCountByChat.get(rec.chatId) || 0) + 1);
+    if (rec.chatId !== 'web-console') {
+      telegramPdfRecordsCount += 1;
+    }
+  }
+
+  const nextStats = mergeHistoricalStats(state.historicalStats, undefined);
+
+  // Sync from users -> historicalStats and historicalStats/pdfRecords -> users (monotonic, never decreases)
+  for (const [chatId, u] of Object.entries(state.users)) {
+    const recCount = pdfCountByChat.get(chatId) || 0;
+    const histCount = nextStats.byUser[chatId]?.downloads || 0;
+    const best = Math.max(u.downloadsUsed, recCount, histCount);
+    if (u.downloadsUsed !== best) {
+      u.downloadsUsed = best;
+      changed = true;
+    }
+    const existing = nextStats.byUser[chatId];
+    if (
+      !existing ||
+      existing.downloads !== best ||
+      (u.displayName && existing.displayName !== u.displayName) ||
+      (u.username && existing.username !== u.username)
+    ) {
+      nextStats.byUser[chatId] = {
+        displayName: u.displayName || existing?.displayName || `User ${chatId}`,
+        username: u.username || existing?.username || `user_${chatId}`,
+        downloads: best,
+        updatedAt: u.updatedAt || existing?.updatedAt || new Date().toISOString(),
+      };
+      changed = true;
+    }
+  }
+
+  // Keep counts from pdfRecords even if a user row was deleted
+  for (const [chatId, recCount] of pdfCountByChat.entries()) {
+    const existing = nextStats.byUser[chatId];
+    if (!existing || recCount > existing.downloads) {
+      nextStats.byUser[chatId] = {
+        displayName: existing?.displayName || state.users[chatId]?.displayName || `User ${chatId}`,
+        username: existing?.username || state.users[chatId]?.username || `user_${chatId}`,
+        downloads: Math.max(existing?.downloads || 0, recCount),
+        updatedAt: existing?.updatedAt || new Date().toISOString(),
+      };
+      changed = true;
+    }
+  }
+
+  const sumUsers = Object.entries(nextStats.byUser)
+    .filter(([id]) => id !== 'web-console')
+    .reduce((s, [, entry]) => s + entry.downloads, 0);
+  const nextTotal = Math.max(nextStats.totalDownloads, sumUsers, telegramPdfRecordsCount);
+  if (nextStats.totalDownloads !== nextTotal) {
+    nextStats.totalDownloads = nextTotal;
+    changed = true;
+  }
+
+  state.historicalStats = nextStats;
+  return changed;
+}
+
 export function loadStore(): StoreState {
   if (cachedState) {
     return cachedState;
@@ -202,7 +367,8 @@ export function loadStore(): StoreState {
   ensureDirs();
   if (!fs.existsSync(STORE_PATH)) {
     cachedState = createInitialState();
-    saveStore(cachedState);
+    reconcileDownloadTotals(cachedState);
+    saveStore(cachedState, true);
     return cachedState;
   }
   try {
@@ -242,6 +408,8 @@ export function loadStore(): StoreState {
       u.starterBonusClaimed = true;
     }
 
+    const mergedHistorical = mergeHistoricalStats(readDownloadTotalsFile(), parsed.historicalStats);
+
     cachedState = {
       adminPasswordHash: typeof parsed.adminPasswordHash === 'string' ? parsed.adminPasswordHash : null,
       settings: { starterPoints, adminContact },
@@ -251,20 +419,27 @@ export function loadStore(): StoreState {
       pointRequests: Array.isArray(parsed.pointRequests) ? parsed.pointRequests : [],
       creditLogs: Array.isArray(parsed.creditLogs) ? parsed.creditLogs : [],
       claimedStarterBonusIds: mergedLedger,
+      historicalStats: mergedHistorical,
     };
+    const totalsChanged = reconcileDownloadTotals(cachedState);
     if (ledgerChanged || !fs.existsSync(BONUS_LEDGER_PATH)) {
       writeBonusLedgerFile(mergedLedger);
+    }
+    if (totalsChanged || !fs.existsSync(DOWNLOAD_TOTALS_PATH)) {
+      writeDownloadTotalsFile(cachedState.historicalStats);
     }
     return cachedState;
   } catch {
     cachedState = createInitialState();
-    saveStore(cachedState);
+    reconcileDownloadTotals(cachedState);
+    saveStore(cachedState, true);
     return cachedState;
   }
 }
 
-export function saveStore(state: StoreState, syncBonusLedger = false): void {
+export function saveStore(state: StoreState, syncBonusLedger = false, syncDownloadTotals = false): void {
   ensureDirs();
+  const totalsChanged = reconcileDownloadTotals(state);
   cachedState = state;
   const tmpPath = `${STORE_PATH}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf-8');
@@ -272,6 +447,236 @@ export function saveStore(state: StoreState, syncBonusLedger = false): void {
   if (syncBonusLedger) {
     writeBonusLedgerFile(state.claimedStarterBonusIds);
   }
+  if (syncDownloadTotals || totalsChanged || !fs.existsSync(DOWNLOAD_TOTALS_PATH)) {
+    writeDownloadTotalsFile(state.historicalStats);
+  }
+}
+
+export function recordPdfDownload(state: StoreState, record: PdfRecord): void {
+  const user = state.users[record.chatId];
+  if (user) {
+    user.downloadsUsed = Math.max(0, Math.floor(user.downloadsUsed || 0)) + 1;
+    user.updatedAt = record.createdAt;
+  }
+  state.pdfRecords.unshift(record);
+  if (state.pdfRecords.length > 5000) {
+    state.pdfRecords.length = 5000;
+  }
+  // Ensure historical total increments even when records exceed 5000
+  const existing = state.historicalStats.byUser[record.chatId];
+  state.historicalStats.byUser[record.chatId] = {
+    displayName: user?.displayName || existing?.displayName || `User ${record.chatId}`,
+    username: user?.username || existing?.username || `user_${record.chatId}`,
+    downloads: Math.max(user?.downloadsUsed || 0, (existing?.downloads || 0) + 1),
+    updatedAt: record.createdAt,
+  };
+  if (record.chatId !== 'web-console') {
+    const sumUsers = Object.entries(state.historicalStats.byUser)
+      .filter(([id]) => id !== 'web-console')
+      .reduce((s, [, e]) => s + e.downloads, 0);
+    state.historicalStats.totalDownloads = Math.max(state.historicalStats.totalDownloads + 1, sumUsers);
+  }
+  saveStore(state, false, true);
+}
+
+export function getTelegramDownloadTotals(state?: StoreState) {
+  const s = state || loadStore();
+  const todayKey = toAddisDateKey();
+  const currentMonthKey = toAddisMonthKey();
+  const weekStartKey = toAddisDateKey(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000));
+  let pdfsToday = 0;
+  let pdfsWeek = 0;
+  let pdfsMonth = 0;
+  let telegramRecordsCount = 0;
+  const todayByChat = new Map<string, number>();
+
+  for (const rec of s.pdfRecords) {
+    const dKey = toAddisDateKey(rec.createdAt);
+    const mKey = toAddisMonthKey(rec.createdAt);
+    if (!dKey || !mKey) continue;
+    if (rec.chatId !== 'web-console') {
+      telegramRecordsCount += 1;
+    }
+    if (dKey === todayKey) {
+      pdfsToday += 1;
+      todayByChat.set(rec.chatId, (todayByChat.get(rec.chatId) || 0) + 1);
+    }
+    if (dKey >= weekStartKey && dKey <= todayKey) {
+      pdfsWeek += 1;
+    }
+    if (mKey === currentMonthKey) {
+      pdfsMonth += 1;
+    }
+  }
+
+  const tgUsersDownloadsSum = Object.values(s.users)
+    .filter((u) => u.chatId !== 'web-console')
+    .reduce((sum, u) => sum + Math.max(0, u.downloadsUsed || 0), 0);
+  const historicalSum = Object.entries(s.historicalStats?.byUser || {})
+    .filter(([id]) => id !== 'web-console')
+    .reduce((sum, [, e]) => sum + Math.max(0, e.downloads || 0), 0);
+
+  const totalAllTimePdfs = Math.max(
+    s.historicalStats?.totalDownloads || 0,
+    historicalSum,
+    tgUsersDownloadsSum,
+    telegramRecordsCount
+  );
+
+  return {
+    todayKey,
+    currentMonthKey,
+    weekStartKey,
+    pdfsToday,
+    pdfsWeek,
+    pdfsMonth,
+    totalAllTimePdfs,
+    todayByChat,
+  };
+}
+
+export interface StoreBackupPayload {
+  version: 1;
+  exportedAt: string;
+  settings: StoreSettings;
+  users: Record<string, BotUser>;
+  pdfRecords: PdfRecord[];
+  pointRequests: PointRequest[];
+  creditLogs: CreditLog[];
+  claimedStarterBonusIds: Record<string, StarterBonusClaim>;
+  historicalStats: HistoricalDownloadStats;
+}
+
+export function exportStoreBackup(): StoreBackupPayload {
+  const store = loadStore();
+  return JSON.parse(
+    JSON.stringify({
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: store.settings,
+      users: store.users,
+      pdfRecords: store.pdfRecords,
+      pointRequests: store.pointRequests,
+      creditLogs: store.creditLogs,
+      claimedStarterBonusIds: store.claimedStarterBonusIds,
+      historicalStats: store.historicalStats,
+    })
+  ) as StoreBackupPayload;
+}
+
+export function mergeRestoreStoreBackup(rawPayload: unknown): {
+  usersMerged: number;
+  pdfsMerged: number;
+  totalAllTimePdfs: number;
+  pdfsToday: number;
+} {
+  if (!rawPayload || typeof rawPayload !== 'object') {
+    throw new Error('Invalid backup JSON file.');
+  }
+  const payload = rawPayload as Partial<StoreBackupPayload>;
+  if (!payload.users && !payload.pdfRecords && !payload.historicalStats) {
+    throw new Error('Backup file does not contain users or PDF download history.');
+  }
+
+  const store = loadStore();
+  let usersMerged = 0;
+
+  if (payload.users && typeof payload.users === 'object') {
+    for (const [id, rawU] of Object.entries(payload.users)) {
+      if (!rawU || typeof rawU !== 'object') continue;
+      const incoming = normalizeUserPoints({ ...rawU, chatId: rawU.chatId || id });
+      const existing = store.users[incoming.chatId];
+      if (!existing) {
+        store.users[incoming.chatId] = incoming;
+      } else {
+        // Keep highest cumulative download count and preserve newer profile/balance data
+        const incomingNewer = (incoming.updatedAt || '') > (existing.updatedAt || '');
+        existing.downloadsUsed = Math.max(existing.downloadsUsed, incoming.downloadsUsed);
+        existing.verifiedFans = Array.from(new Set([...existing.verifiedFans, ...incoming.verifiedFans]));
+        if (incomingNewer) {
+          existing.displayName = incoming.displayName || existing.displayName;
+          existing.username = incoming.username || existing.username;
+          existing.language = incoming.language || existing.language;
+          existing.points = incoming.points;
+          existing.balanceEtb = incoming.balanceEtb;
+          existing.lastFan = incoming.lastFan ?? existing.lastFan;
+          existing.updatedAt = incoming.updatedAt;
+        }
+        if (incoming.createdAt && (!existing.createdAt || incoming.createdAt < existing.createdAt)) {
+          existing.createdAt = incoming.createdAt;
+        }
+      }
+      usersMerged += 1;
+    }
+  }
+
+  const seenPdfIds = new Set(store.pdfRecords.map((r) => r.id));
+  let pdfsMerged = 0;
+  if (Array.isArray(payload.pdfRecords)) {
+    for (const rec of payload.pdfRecords) {
+      if (!rec || typeof rec !== 'object' || typeof rec.id !== 'string' || typeof rec.chatId !== 'string') continue;
+      if (!seenPdfIds.has(rec.id)) {
+        seenPdfIds.add(rec.id);
+        store.pdfRecords.push({
+          id: rec.id,
+          chatId: rec.chatId,
+          fanMasked: typeof rec.fanMasked === 'string' ? rec.fanMasked : '',
+          fullName: typeof rec.fullName === 'string' ? rec.fullName : 'Unknown',
+          fileName: typeof rec.fileName === 'string' ? rec.fileName : `${rec.id}.pdf`,
+          fileSizeBytes: typeof rec.fileSizeBytes === 'number' ? rec.fileSizeBytes : 0,
+          pointsDeducted: typeof rec.pointsDeducted === 'number' ? rec.pointsDeducted : 0,
+          createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
+        });
+        pdfsMerged += 1;
+      }
+    }
+    store.pdfRecords.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    if (store.pdfRecords.length > 5000) {
+      store.pdfRecords.length = 5000;
+    }
+  }
+
+  if (payload.claimedStarterBonusIds && typeof payload.claimedStarterBonusIds === 'object') {
+    store.claimedStarterBonusIds = {
+      ...payload.claimedStarterBonusIds,
+      ...store.claimedStarterBonusIds,
+    };
+  }
+
+  if (Array.isArray(payload.pointRequests)) {
+    const seenReq = new Set(store.pointRequests.map((r) => r.id));
+    for (const req of payload.pointRequests) {
+      if (req && typeof req.id === 'string' && !seenReq.has(req.id)) {
+        seenReq.add(req.id);
+        store.pointRequests.push(req);
+      }
+    }
+    store.pointRequests.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    if (store.pointRequests.length > 200) store.pointRequests.length = 200;
+  }
+
+  if (Array.isArray(payload.creditLogs)) {
+    const seenLog = new Set(store.creditLogs.map((l) => l.id));
+    for (const log of payload.creditLogs) {
+      if (log && typeof log.id === 'string' && !seenLog.has(log.id)) {
+        seenLog.add(log.id);
+        store.creditLogs.push(log);
+      }
+    }
+    store.creditLogs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    if (store.creditLogs.length > 5000) store.creditLogs.length = 5000;
+  }
+
+  store.historicalStats = mergeHistoricalStats(store.historicalStats, payload.historicalStats);
+  saveStore(store, true, true);
+
+  const totals = getTelegramDownloadTotals(store);
+  return {
+    usersMerged,
+    pdfsMerged,
+    totalAllTimePdfs: totals.totalAllTimePdfs,
+    pdfsToday: totals.pdfsToday,
+  };
 }
 
 export function getRegisteredUser(
