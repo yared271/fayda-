@@ -197,6 +197,67 @@ async function createApp(): Promise<void> {
     res.json({ token, authenticated: true });
   });
 
+  app.post('/api/auth/telegram-webapp', (req, res) => {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim() || '';
+    const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
+    if (!botToken || !initData) {
+      res.status(401).json({ error: 'Telegram Mini App authentication unavailable.' });
+      return;
+    }
+    try {
+      const params = new URLSearchParams(initData);
+      const hash = params.get('hash');
+      if (!hash) {
+        res.status(401).json({ error: 'Missing Telegram signature hash.' });
+        return;
+      }
+      const pairs: string[] = [];
+      for (const [key, value] of params.entries()) {
+        if (key !== 'hash') {
+          pairs.push(`${key}=${value}`);
+        }
+      }
+      pairs.sort();
+      const dataCheckString = pairs.join('\n');
+      const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+      const computedHex = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+      const a = Buffer.from(hash, 'utf-8');
+      const b = Buffer.from(computedHex, 'utf-8');
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        res.status(401).json({ error: 'Invalid Telegram signature.' });
+        return;
+      }
+      const authDate = Number(params.get('auth_date') || 0);
+      if (!authDate || Math.abs(Date.now() / 1000 - authDate) > 86400) {
+        res.status(401).json({ error: 'Telegram session expired. Please reopen from the bot.' });
+        return;
+      }
+      const rawUser = params.get('user');
+      if (!rawUser) {
+        res.status(401).json({ error: 'Missing Telegram user profile.' });
+        return;
+      }
+      const parsedUser = JSON.parse(rawUser) as { id?: number | string; username?: string; first_name?: string };
+      const tgChatId = String(parsedUser.id || '').trim();
+      if (!tgChatId || !isAdminChatId(tgChatId)) {
+        res.status(403).json({ error: 'Access denied. Admin accounts only.' });
+        return;
+      }
+      const token = signSessionToken('admin');
+      res.json({
+        token,
+        authenticated: true,
+        adminUser: {
+          chatId: tgChatId,
+          username: parsedUser.username || '',
+          displayName: parsedUser.first_name || 'Admin',
+        },
+      });
+    } catch {
+      res.status(401).json({ error: 'Invalid Telegram initData.' });
+    }
+  });
+
   // Web Console interactive flow (uses the same real Fayda REST API endpoints)
   app.get('/api/simulator/state', (req, res) => {
     const chatId =
@@ -556,6 +617,13 @@ async function createApp(): Promise<void> {
       createdAt: r.createdAt,
       resolvedAt: r.resolvedAt,
     }));
+    const todayNewUsers = telegramUsers.filter(
+      (u) => !u.isAdmin && u.createdAt && toAddisDateKey(u.createdAt) === todayDateKey
+    ).length;
+    const totalBalanceEtb = telegramUsers.reduce(
+      (sum, u) => sum + (u.isAdmin ? 0 : (u.balanceEtb ?? u.points * (u.pdfPriceEtb || 15))),
+      0
+    );
     const stats = {
       totalUsers: telegramUsers.length,
       allUsersIncludingSimulator: users.length,
@@ -568,6 +636,8 @@ async function createApp(): Promise<void> {
       pdfsToday,
       pdfsWeek,
       pdfsMonth,
+      todayNewUsers,
+      totalBalanceEtb,
       todayDateKey,
       currentMonthKey,
     };

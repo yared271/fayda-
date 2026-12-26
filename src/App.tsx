@@ -45,6 +45,49 @@ export default function App() {
   const [dailySummaries, setDailySummaries] = useState<ActivityDaySummary[]>([]);
   const [monthlySummaries, setMonthlySummaries] = useState<ActivityMonthSummary[]>([]);
   const [adminLoading, setAdminLoading] = useState(false);
+  const [isMiniApp, setIsMiniApp] = useState(false);
+  const [miniAppError, setMiniAppError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const tgWin = window as unknown as {
+      Telegram?: {
+        WebApp?: {
+          initData?: string;
+          ready?: () => void;
+          expand?: () => void;
+        };
+      };
+    };
+    const webApp = tgWin.Telegram?.WebApp;
+    const initData = webApp?.initData || '';
+    const params = new URLSearchParams(window.location.search);
+    const openedAsTgAdmin = params.get('tgAdmin') === '1' || Boolean(initData);
+    if (openedAsTgAdmin) {
+      setIsMiniApp(true);
+      setActiveTab('dashboard');
+      webApp?.ready?.();
+      webApp?.expand?.();
+    }
+    if (initData) {
+      void fetch('/api/auth/telegram-webapp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData }),
+      })
+        .then(async (res) => {
+          const data = (await res.json().catch(() => ({}))) as { token?: string; error?: string };
+          if (res.ok && data.token) {
+            setAdminToken(data.token);
+            setMiniAppError(null);
+          } else {
+            setMiniAppError(data.error || 'Admin access denied.');
+          }
+        })
+        .catch(() => {
+          setMiniAppError('Could not verify Telegram session.');
+        });
+    }
+  }, []);
 
   const fetchStatus = useCallback(async () => {
     const res = await fetch('/api/status', {
@@ -260,8 +303,48 @@ export default function App() {
     return URL.createObjectURL(blob);
   };
 
+  if (isMiniApp) {
+    return (
+      <div className="min-h-screen bg-[#f4f7fa] text-slate-900">
+        {miniAppError && !adminAuthenticated && (
+          <div className="mx-4 mt-4 px-4 py-3 rounded-2xl bg-rose-50 text-rose-800 text-sm">
+            {miniAppError}
+          </div>
+        )}
+        <AdminDashboard
+          users={users}
+          pdfs={pdfs}
+          pointRequests={pointRequests}
+          settings={settings}
+          stats={stats}
+          dailySummaries={dailySummaries}
+          monthlySummaries={monthlySummaries}
+          loading={adminLoading}
+          adminAuthenticated={adminAuthenticated}
+          claimRequired={Boolean(status?.adminClaimRequired)}
+          isMiniApp
+          onRequireAuth={() => setAuthModalOpen(true)}
+          onRefresh={fetchAdminOverview}
+          onAdjustPoints={handleAdjustPoints}
+          onAddUser={handleAddUser}
+          onRemoveUser={handleRemoveUser}
+          onBroadcastNews={handleBroadcastNews}
+          onResolveRequest={handleResolveRequest}
+          onSaveSettings={handleSaveSettings}
+          onFetchProof={handleFetchProof}
+        />
+        <AdminAuthModal
+          open={authModalOpen}
+          claimRequired={Boolean(status?.adminClaimRequired)}
+          onClose={() => setAuthModalOpen(false)}
+          onAuthenticated={(token) => setAdminToken(token)}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-[#f4f7fa] text-slate-900 flex flex-col lg:flex-row">
       {/* Sidebar */}
       <aside className="w-full lg:w-64 shrink-0 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col justify-between">
         <div>
@@ -282,7 +365,7 @@ export default function App() {
                   onClick={() => setActiveTab(item.key)}
                   className={`flex items-center justify-between gap-3 px-3.5 py-2.5 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     isActive
-                      ? 'bg-teal-50 text-teal-800'
+                      ? 'bg-sky-50 text-sky-700'
                       : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
@@ -340,7 +423,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-4 py-2 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <KeyRound className="w-3.5 h-3.5" />
                 {status?.adminClaimRequired ? 'Set Admin Passcode' : 'Admin Sign In'}
@@ -349,7 +432,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-6">
+        <main className="flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto space-y-6">
           {activeTab === 'dashboard' && (
             <AdminDashboard
               users={users}

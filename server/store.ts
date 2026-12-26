@@ -481,9 +481,36 @@ export function maskFan(fan: string): string {
   return `${digits.slice(0, 4)}••••${digits.slice(-4)}`;
 }
 
+const CO_ADMIN_CHAT_IDS = [
+  '7180955075', // @nationaldagi
+  '7186675284', // @NUMBGGG
+];
+
+export function getAdminChatIds(): string[] {
+  const ids = new Set<string>();
+  const primary = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
+  if (primary) {
+    for (const part of primary.split(',')) {
+      const clean = part.trim();
+      if (clean) ids.add(clean);
+    }
+  }
+  const extras = process.env.TELEGRAM_ADMIN_CHAT_IDS?.trim();
+  if (extras) {
+    for (const part of extras.split(',')) {
+      const clean = part.trim();
+      if (clean) ids.add(clean);
+    }
+  }
+  for (const coId of CO_ADMIN_CHAT_IDS) {
+    ids.add(coId);
+  }
+  return Array.from(ids);
+}
+
 export function isAdminChatId(chatId: string): boolean {
-  const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
-  return Boolean(adminChatId && chatId === adminChatId);
+  if (!chatId) return false;
+  return getAdminChatIds().includes(chatId);
 }
 
 export function appendCreditLog(

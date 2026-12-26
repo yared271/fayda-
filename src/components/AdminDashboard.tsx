@@ -2,17 +2,31 @@ import { useEffect, useState } from 'react';
 import {
   Calendar,
   Check,
+  CreditCard,
+  FileText,
+  Gem,
+  Home,
   Image as ImageIcon,
+  Info,
   Lock,
   Megaphone,
   Minus,
+  Newspaper,
   Plus,
   RefreshCw,
   Save,
+  Scale,
   Search,
+  Shield,
+  Star,
   Trash2,
+  Trophy,
+  User,
   UserPlus,
+  Users,
+  Wallet,
   X,
+  Zap,
 } from 'lucide-react';
 import type {
   ActivityDaySummary,
@@ -35,6 +49,7 @@ interface AdminDashboardProps {
   loading: boolean;
   adminAuthenticated: boolean;
   claimRequired: boolean;
+  isMiniApp?: boolean;
   onRequireAuth: () => void;
   onRefresh: () => Promise<void>;
   onAdjustPoints: (
@@ -61,6 +76,7 @@ interface AdminDashboardProps {
   onFetchProof: (requestId: string) => Promise<string | null>;
 }
 
+type AdminTab = 'home' | 'users' | 'news';
 type UserFilter = 'all' | 'zero' | 'active' | 'requested';
 type ReportTab = 'daily' | 'weekly' | 'monthly';
 
@@ -114,6 +130,7 @@ export default function AdminDashboard({
   loading,
   adminAuthenticated,
   claimRequired,
+  isMiniApp = false,
   onRequireAuth,
   onRefresh,
   onAdjustPoints,
@@ -124,6 +141,7 @@ export default function AdminDashboard({
   onSaveSettings,
   onFetchProof,
 }: AdminDashboardProps) {
+  const [activeTab, setActiveTab] = useState<AdminTab>('home');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<UserFilter>('all');
   const [reportTab, setReportTab] = useState<ReportTab>('daily');
@@ -136,14 +154,18 @@ export default function AdminDashboard({
   const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 2));
   const [contactInput, setContactInput] = useState(settings?.adminContact ?? '');
 
+  const [addUserOpen, setAddUserOpen] = useState(false);
   const [newUserId, setNewUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [newUserPoints, setNewUserPoints] = useState('2');
 
   const [newsText, setNewsText] = useState('');
-  const [customUserChatId, setCustomUserChatId] = useState<string | null>(null);
-  const [customUserAmount, setCustomUserAmount] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+
+  const [detailUser, setDetailUser] = useState<BotUser | null>(null);
+  const [pointsUser, setPointsUser] = useState<BotUser | null>(null);
+  const [customPointsInput, setCustomPointsInput] = useState('');
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<BotUser | null>(null);
+
   const [proofModal, setProofModal] = useState<{
     req: PointRequest;
     imageUrl: string | null;
@@ -195,34 +217,46 @@ export default function AdminDashboard({
     }
   }, [monthlySummaries, selectedMonthKey, stats?.currentMonthKey]);
 
+  // Keep open modals synced after data refresh
+  useEffect(() => {
+    if (detailUser) {
+      const fresh = users.find((u) => u.chatId === detailUser.chatId);
+      if (fresh) setDetailUser(fresh);
+    }
+    if (pointsUser) {
+      const fresh = users.find((u) => u.chatId === pointsUser.chatId);
+      if (fresh) setPointsUser(fresh);
+    }
+  }, [users, detailUser, pointsUser]);
+
   if (!adminAuthenticated) {
     return (
-      <section className="bg-white border border-slate-200 rounded-xl p-10 md:p-14 text-center max-w-xl mx-auto my-10">
-        <div className="w-12 h-12 rounded-xl bg-teal-50 text-teal-700 flex items-center justify-center mx-auto mb-5">
-          <Lock className="w-5 h-5" />
+      <section className="bg-white rounded-2xl shadow-sm p-8 sm:p-12 text-center max-w-lg mx-auto my-8">
+        <div className="w-14 h-14 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center mx-auto mb-5">
+          <Lock className="w-6 h-6" />
         </div>
-        <h2 className="text-xl font-semibold text-slate-900">Admin Dashboard</h2>
-        <p className="text-sm text-slate-600 mt-2 leading-relaxed">
-          Private operator workspace. New Telegram users auto-join with a one-time 2-point starter bonus, while you approve Buy Points requests, manage balances, and broadcast news to all users.
+        <h2 className="text-xl font-bold text-slate-900">FAYDA ADMIN</h2>
+        <p className="text-sm text-slate-500 mt-2 leading-relaxed">
+          Sign in to manage Telegram users, PDF activity, point balances, and news broadcasts.
         </p>
-        <div className="mt-6 grid grid-cols-3 gap-4 border-t border-slate-200 pt-6 text-left">
+        <div className="mt-6 grid grid-cols-3 gap-4 border-t border-slate-100 pt-6 text-center">
           <div>
-            <p className="text-xs text-slate-500">Starter Bonus</p>
-            <p className="text-sm font-semibold text-slate-900 mt-0.5">2 pts (Once)</p>
+            <p className="text-[11px] font-medium text-slate-400">Starter Bonus</p>
+            <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">2 pts</p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Admin Account</p>
-            <p className="text-sm font-semibold text-teal-700 mt-0.5">Unlimited</p>
+            <p className="text-[11px] font-medium text-slate-400">Admins</p>
+            <p className="text-sm font-bold text-sky-600 mt-0.5">Unlimited</p>
           </div>
           <div>
-            <p className="text-xs text-slate-500">Re-downloads</p>
-            <p className="text-sm font-semibold text-slate-900 mt-0.5">Free (0 pts)</p>
+            <p className="text-[11px] font-medium text-slate-400">Re-downloads</p>
+            <p className="text-sm font-bold text-slate-900 mt-0.5">Free</p>
           </div>
         </div>
         <button
           type="button"
           onClick={onRequireAuth}
-          className="mt-7 px-6 py-2.5 text-sm font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          className="mt-7 w-full sm:w-auto px-7 py-3 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl transition-colors cursor-pointer whitespace-nowrap"
         >
           {claimRequired ? 'Set Admin Passcode' : 'Sign In as Admin'}
         </button>
@@ -230,22 +264,46 @@ export default function AdminDashboard({
     );
   }
 
+  const tgUsers = users.filter((u) => u.chatId !== 'web-console');
+  const adminUsers = tgUsers
+    .filter((u) => u.isAdmin)
+    .sort((a, b) => b.downloadsUsed - a.downloadsUsed || a.displayName.localeCompare(b.displayName));
+  const regularUsers = tgUsers.filter((u) => !u.isAdmin);
+  const topUsers = [...regularUsers].sort(
+    (a, b) => b.downloadsUsed - a.downloadsUsed || (b.updatedAt || '').localeCompare(a.updatedAt || '')
+  );
+
   const pendingRequests = pointRequests.filter((r) => r.status === 'pending');
   const pendingChatIds = new Set(pendingRequests.map((r) => r.chatId));
 
-  const filteredUsers = users.filter((u) => {
-    if (filter === 'zero' && (u.isAdmin || u.points > 0)) return false;
-    if (filter === 'active' && !u.isAdmin && u.points <= 0) return false;
-    if (filter === 'requested' && !pendingChatIds.has(u.chatId)) return false;
+  const totalPdfs = stats?.totalDownloadsUsed ?? tgUsers.reduce((sum, u) => sum + u.downloadsUsed, 0);
+  const totalBalanceEtb =
+    stats?.totalBalanceEtb ??
+    regularUsers.reduce((sum, u) => sum + (u.balanceEtb ?? u.points * (u.pdfPriceEtb || 15)), 0);
+  const todayNewUsers =
+    stats?.todayNewUsers ??
+    regularUsers.filter(
+      (u) => u.createdAt && stats?.todayDateKey && toAddisDateKeyClient(u.createdAt) === stats.todayDateKey
+    ).length;
 
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      u.chatId.toLowerCase().includes(q) ||
-      u.username.toLowerCase().includes(q) ||
-      u.displayName.toLowerCase().includes(q)
-    );
-  });
+  const filteredUsers = tgUsers
+    .filter((u) => {
+      if (filter === 'zero' && (u.isAdmin || u.points > 0)) return false;
+      if (filter === 'active' && !u.isAdmin && u.points <= 0) return false;
+      if (filter === 'requested' && !pendingChatIds.has(u.chatId)) return false;
+      const q = query.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        u.chatId.toLowerCase().includes(q) ||
+        u.username.toLowerCase().includes(q) ||
+        u.displayName.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (Boolean(a.isAdmin) !== Boolean(b.isAdmin)) return a.isAdmin ? -1 : 1;
+      if (b.downloadsUsed !== a.downloadsUsed) return b.downloadsUsed - a.downloadsUsed;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
 
   const handleSavePolicy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -264,7 +322,7 @@ export default function AdminDashboard({
       if (res.ok) {
         setFeedback({
           kind: 'ok',
-          text: `Saved: new users get ${Math.floor(parsedStarter)} starter point(s) once (exact balance preserved if they leave and restart).`,
+          text: `Saved: new users receive ${Math.floor(parsedStarter)} starter point(s) once.`,
         });
       } else {
         setFeedback({ kind: 'err', text: res.error || 'Could not save settings.' });
@@ -284,7 +342,7 @@ export default function AdminDashboard({
           kind: 'ok',
           text:
             action === 'approve'
-              ? `Added +${pointsToAdd} point${pointsToAdd === 1 ? '' : 's'} for ${req.displayName}${res.notified ? ' and notified them on Telegram' : ''}.`
+              ? `Added +${pointsToAdd} point${pointsToAdd === 1 ? '' : 's'} for ${req.displayName}${res.notified ? ' (notified)' : ''}.`
               : `Dismissed request from ${req.displayName}.`,
         });
       } else {
@@ -299,7 +357,7 @@ export default function AdminDashboard({
     e.preventDefault();
     const trimmedId = newUserId.trim();
     if (!/^-?\d{5,20}$/.test(trimmedId)) {
-      setFeedback({ kind: 'err', text: 'Enter a valid numeric Telegram User ID (e.g. 123456789).' });
+      setFeedback({ kind: 'err', text: 'Enter a valid numeric Telegram Chat ID (e.g. 123456789).' });
       return;
     }
     const parsedPoints = newUserPoints.trim() === '' ? 0 : Math.floor(Number(newUserPoints));
@@ -307,7 +365,6 @@ export default function AdminDashboard({
       setFeedback({ kind: 'err', text: 'Starting points must be between 0 and 10000.' });
       return;
     }
-
     setBusyKey('add-user');
     setFeedback(null);
     try {
@@ -320,11 +377,13 @@ export default function AdminDashboard({
         setFeedback({
           kind: 'ok',
           text: res.created
-            ? `Added User ID ${trimmedId} with ${parsedPoints} point${parsedPoints === 1 ? '' : 's'}${res.notified ? ' (notified on Telegram)' : ''}.`
-            : `Updated existing User ID ${trimmedId}${parsedPoints > 0 ? ` (+${parsedPoints} pts added)` : ''}.`,
+            ? `Added user ${trimmedId} with ${parsedPoints} point${parsedPoints === 1 ? '' : 's'}${res.notified ? ' (notified)' : ''}.`
+            : `Updated user ${trimmedId}${parsedPoints > 0 ? ` (+${parsedPoints} pts)` : ''}.`,
         });
         setNewUserId('');
         setNewUserName('');
+        setNewUserPoints('2');
+        setAddUserOpen(false);
       } else {
         setFeedback({ kind: 'err', text: res.error || 'Could not add user.' });
       }
@@ -349,12 +408,10 @@ export default function AdminDashboard({
           kind: 'ok',
           text:
             (res.totalTargets ?? 0) === 0
-              ? 'No Telegram users in the bot yet.'
-              : `News delivered to ${res.sentCount ?? 0} of ${res.totalTargets ?? 0} user${(res.totalTargets ?? 0) === 1 ? '' : 's'}${res.failedCount ? ` (${res.failedCount} failed)` : ''}.`,
+              ? 'No Telegram users registered yet.'
+              : `News sent to ${res.sentCount ?? 0} / ${res.totalTargets ?? 0} user${(res.totalTargets ?? 0) === 1 ? '' : 's'}${res.failedCount ? ` (${res.failedCount} failed)` : ''}.`,
         });
-        if ((res.sentCount ?? 0) > 0) {
-          setNewsText('');
-        }
+        if ((res.sentCount ?? 0) > 0) setNewsText('');
       } else {
         setFeedback({ kind: 'err', text: res.error || 'Broadcast failed.' });
       }
@@ -376,19 +433,19 @@ export default function AdminDashboard({
           kind: 'ok',
           text:
             deltaPoints > 0
-              ? `Added ${deltaPoints} point${deltaPoints === 1 ? '' : 's'} to ${user.displayName}${res.notified ? ' (Telegram notification sent)' : ''}.`
-              : `Removed ${Math.abs(deltaPoints)} point${Math.abs(deltaPoints) === 1 ? '' : 's'} from ${user.displayName}.`,
+              ? `Added +${deltaPoints} pt${deltaPoints === 1 ? '' : 's'} to ${user.displayName}${res.notified ? ' (notified)' : ''}.`
+              : `Removed ${Math.abs(deltaPoints)} pt${Math.abs(deltaPoints) === 1 ? '' : 's'} from ${user.displayName}.`,
         });
       } else {
-        setFeedback({ kind: 'err', text: res.error || 'Failed to adjust points.' });
+        setFeedback({ kind: 'err', text: res.error || 'Could not update points.' });
       }
     } finally {
       setBusyKey(null);
     }
   };
 
-  const handleSetCustomUserPoints = async (user: BotUser) => {
-    const val = Math.floor(Number(customUserAmount));
+  const handleSetExactPoints = async (user: BotUser) => {
+    const val = Math.floor(Number(customPointsInput));
     if (!Number.isFinite(val) || val < 0 || val > 10000) {
       setFeedback({ kind: 'err', text: 'Enter a point balance between 0 and 10000.' });
       return;
@@ -403,12 +460,11 @@ export default function AdminDashboard({
       if (res.ok) {
         setFeedback({
           kind: 'ok',
-          text: `Set ${user.displayName} balance to ${val} point${val === 1 ? '' : 's'}${res.notified ? ' (notified on Telegram)' : ''}.`,
+          text: `Set ${user.displayName} balance to ${val} point${val === 1 ? '' : 's'}.`,
         });
-        setCustomUserChatId(null);
-        setCustomUserAmount('');
+        setCustomPointsInput('');
       } else {
-        setFeedback({ kind: 'err', text: res.error || 'Failed to set points.' });
+        setFeedback({ kind: 'err', text: res.error || 'Could not set points.' });
       }
     } finally {
       setBusyKey(null);
@@ -421,8 +477,9 @@ export default function AdminDashboard({
     try {
       const res = await onRemoveUser(user.chatId);
       if (res.ok) {
-        setConfirmDeleteId(null);
-        setFeedback({ kind: 'ok', text: `Removed user ${user.displayName} (${user.chatId}).` });
+        setConfirmDeleteUser(null);
+        setDetailUser(null);
+        setFeedback({ kind: 'ok', text: `Removed ${user.displayName} (${user.chatId}).` });
       } else {
         setFeedback({ kind: 'err', text: res.error || 'Could not remove user.' });
       }
@@ -431,1053 +488,1191 @@ export default function AdminDashboard({
     }
   };
 
+  const activeDay =
+    dailySummaries.find((d) => d.dateKey === selectedDateKey) || dailySummaries[0] || null;
+  const activeMonth =
+    monthlySummaries.find((m) => m.monthKey === selectedMonthKey) || monthlySummaries[0] || null;
+  const weekStartKey = toAddisDateKeyClient(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString());
+  const weekDays = dailySummaries.filter(
+    (d) => (!weekStartKey || d.dateKey >= weekStartKey) && (!stats?.todayDateKey || d.dateKey <= stats.todayDateKey)
+  );
+  const weekUserMap = new Map<
+    string,
+    { chatId: string; displayName: string; username: string; count: number; remainingPoints: number; remainingBirr: number; isAdmin: boolean }
+  >();
+  for (const day of weekDays) {
+    for (const u of day.users) {
+      const existing = weekUserMap.get(u.chatId);
+      if (existing) existing.count += u.count;
+      else weekUserMap.set(u.chatId, { ...u });
+    }
+  }
+  const weekUsers = Array.from(weekUserMap.values()).sort(
+    (a, b) => b.count - a.count || a.displayName.localeCompare(b.displayName)
+  );
+  const monthDays = activeMonth
+    ? dailySummaries.filter((d) => d.dateKey.startsWith(activeMonth.monthKey))
+    : [];
+  const dayPdfs = activeDay
+    ? pdfs.filter((p) => toAddisDateKeyClient(p.createdAt) === activeDay.dateKey)
+    : [];
+  const userById = new Map(users.map((u) => [u.chatId, u]));
+
+  const TAB_ITEMS: Array<{ key: AdminTab; label: string; icon: typeof Home }> = [
+    { key: 'home', label: 'HOME', icon: Home },
+    { key: 'users', label: 'USERS', icon: Users },
+    { key: 'news', label: 'NEWS', icon: Newspaper },
+  ];
+
   return (
-    <div className="space-y-6">
-      {/* Header Row */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">Users, Point Requests &amp; News</h2>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            Starter bonus: {settings?.starterPoints ?? 2} pts once per user
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            Admin: Unlimited
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            Re-downloads free
-          </p>
+    <div className={`${isMiniApp ? 'min-h-screen bg-[#f4f7fa]' : ''} pb-24 lg:pb-8`}>
+      {/* FAYDA ADMIN Header Bar */}
+      <div
+        className={`${
+          isMiniApp
+            ? 'sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-100 px-4 py-3'
+            : 'bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] px-5 py-3.5 mb-5'
+        } flex items-center justify-between gap-4`}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+            <Shield className="w-5 h-5" />
+          </div>
+          <div className="min-w-0">
+            <h2 className="text-[15px] font-bold tracking-tight text-slate-900 leading-tight truncate">
+              FAYDA ADMIN
+            </h2>
+            <p className="text-[11px] font-semibold tracking-wider text-sky-600 uppercase leading-tight mt-0.5">
+              ADMIN
+            </p>
+          </div>
         </div>
+
+        {/* Desktop Inline Tab Bar */}
+        {!isMiniApp && (
+          <div className="hidden lg:flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            {TAB_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveTab(item.key)}
+                  className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap ${
+                    isActive
+                      ? 'bg-white text-sky-600 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span>{item.label}</span>
+                  {item.key === 'users' && pendingRequests.length > 0 && (
+                    <span className="text-[10px] font-bold text-amber-600 tabular-nums">
+                      ({pendingRequests.length})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         <button
           type="button"
           disabled={loading}
           onClick={() => void onRefresh()}
-          className="px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
+          aria-label="Refresh dashboard"
+          className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors cursor-pointer shrink-0 disabled:opacity-50"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh Data
+          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
 
-      {/* 4-Column Full-Width KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <button
-          type="button"
-          onClick={() => setFilter('all')}
-          className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
-        >
-          <p className="text-xs font-medium text-slate-500">All Telegram Users</p>
-          <p className="text-3xl font-semibold text-slate-900 tabular-nums mt-2">
-            {stats?.totalUsers ?? 0}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">{stats?.activeUsersWithPoints ?? 0} active</p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setFilter('requested')}
-          className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
-        >
-          <p className="text-xs font-medium text-slate-500">Buy Points Requests</p>
-          <p
-            className={`text-3xl font-semibold tabular-nums mt-2 ${
-              pendingRequests.length > 0 ? 'text-amber-700' : 'text-slate-900'
+      {/* Main Content Container */}
+      <div className={`${isMiniApp ? 'px-4 pt-5 max-w-2xl mx-auto' : ''} space-y-5`}>
+        {feedback && (
+          <div
+            className={`px-4 py-3 rounded-2xl text-sm flex items-center justify-between gap-3 shadow-sm ${
+              feedback.kind === 'ok'
+                ? 'bg-emerald-50 text-emerald-900'
+                : 'bg-rose-50 text-rose-800'
             }`}
           >
-            {pendingRequests.length}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">Pending top-up approvals</p>
-        </button>
+            <span>{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="p-1 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+              aria-label="Dismiss"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
-        <button
-          type="button"
-          onClick={() => setFilter('zero')}
-          className="bg-white border border-slate-200 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
-        >
-          <p className="text-xs font-medium text-slate-500">Out of Points (0)</p>
-          <p
-            className={`text-3xl font-semibold tabular-nums mt-2 ${
-              (stats?.outOfPointsUsers ?? 0) > 0 ? 'text-red-700' : 'text-slate-900'
-            }`}
-          >
-            {stats?.outOfPointsUsers ?? 0}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">Blocked from new PDFs</p>
-        </button>
+        {/* HOME TAB */}
+        {activeTab === 'home' && (
+          <div className="space-y-5">
+            <h3 className="text-2xl font-bold tracking-tight text-slate-900">
+              Dashboard Overview
+            </h3>
 
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs font-medium text-slate-500">Today&apos;s PDFs</p>
-          <p className="text-3xl font-semibold text-teal-700 tabular-nums mt-2">
-            {stats?.pdfsToday ?? 0}
-          </p>
-          <p className="text-xs text-slate-500 tabular-nums mt-1.5">
-            7d: {stats?.pdfsWeek ?? 0}
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            Mo: {stats?.pdfsMonth ?? 0}
-            <span className="mx-1.5" aria-hidden="true">·</span>
-            All: {stats?.totalPdfsDelivered ?? 0}
-          </p>
-        </div>
-      </div>
-
-      {feedback && (
-        <div
-          className={`px-4 py-3 rounded-lg border text-sm flex items-center justify-between gap-4 ${
-            feedback.kind === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-800'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs opacity-70 hover:opacity-100 cursor-pointer shrink-0"
-            aria-label="Dismiss message"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Daily, Weekly & Monthly PDF Activity Report */}
-      {(() => {
-        const activeDay =
-          dailySummaries.find((d) => d.dateKey === selectedDateKey) || dailySummaries[0] || null;
-        const activeMonth =
-          monthlySummaries.find((m) => m.monthKey === selectedMonthKey) || monthlySummaries[0] || null;
-        const weekStartKey = toAddisDateKeyClient(new Date(Date.now() - 6 * 24 * 60 * 60 * 1000).toISOString());
-        const weekDays = dailySummaries.filter(
-          (d) => (!weekStartKey || d.dateKey >= weekStartKey) && (!stats?.todayDateKey || d.dateKey <= stats.todayDateKey)
-        );
-        const weekUserMap = new Map<
-          string,
-          { chatId: string; displayName: string; username: string; count: number; remainingPoints: number; remainingBirr: number; isAdmin: boolean }
-        >();
-        for (const day of weekDays) {
-          for (const u of day.users) {
-            const existing = weekUserMap.get(u.chatId);
-            if (existing) {
-              existing.count += u.count;
-            } else {
-              weekUserMap.set(u.chatId, { ...u });
-            }
-          }
-        }
-        const weekUsers = Array.from(weekUserMap.values()).sort(
-          (a, b) => b.count - a.count || a.displayName.localeCompare(b.displayName)
-        );
-        const monthDays = activeMonth
-          ? dailySummaries.filter((d) => d.dateKey.startsWith(activeMonth.monthKey))
-          : [];
-        const dayPdfs = activeDay
-          ? pdfs.filter((p) => toAddisDateKeyClient(p.createdAt) === activeDay.dateKey)
-          : [];
-        const userById = new Map(users.map((u) => [u.chatId, u]));
-
-        return (
-          <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="p-5 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Calendar className="w-4 h-4 text-teal-700" />
-                  <h3 className="text-base font-semibold text-slate-900">
-                    Daily, Weekly &amp; Monthly PDF Activity
-                  </h3>
+            {/* 2-col Mobile / 3-col Desktop Metric Grid */}
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter('all');
+                  setActiveTab('users');
+                }}
+                className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 text-left transition-transform active:scale-[0.98] cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center mb-3.5">
+                  <Users className="w-5 h-5" />
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                  Check total PDFs per period, downloads per user, and each user&apos;s remaining balance (Ethiopia GMT+3).
+                <p className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Total Users
+                </p>
+                <p className="text-3xl font-bold text-slate-900 tabular-nums mt-1">
+                  {stats?.totalUsers ?? tgUsers.length}
+                </p>
+              </button>
+
+              <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 text-left">
+                <div className="w-11 h-11 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center mb-3.5">
+                  <FileText className="w-5 h-5" />
+                </div>
+                <p className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Total PDFs
+                </p>
+                <p className="text-3xl font-bold text-slate-900 tabular-nums mt-1">
+                  {totalPdfs}
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-                  {[
-                    { key: 'daily' as ReportTab, label: `Daily (${stats?.pdfsToday ?? 0})` },
-                    { key: 'weekly' as ReportTab, label: `Weekly (${stats?.pdfsWeek ?? 0})` },
-                    { key: 'monthly' as ReportTab, label: `Monthly (${stats?.pdfsMonth ?? 0})` },
-                  ].map((tab) => (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => setReportTab(tab.key)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
-                        reportTab === tab.key
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+              <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 text-left">
+                <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-500 flex items-center justify-center mb-3.5">
+                  <Zap className="w-5 h-5" />
                 </div>
-
-                {reportTab === 'daily' && dailySummaries.length > 0 && (
-                  <select
-                    value={activeDay?.dateKey || ''}
-                    onChange={(e) => setSelectedDateKey(e.target.value)}
-                    aria-label="Select day"
-                    className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  >
-                    {dailySummaries.map((d) => (
-                      <option key={d.dateKey} value={d.dateKey}>
-                        {d.dateKey === stats?.todayDateKey ? `${d.label} (Today)` : d.label} — {d.totalPdfs} PDFs
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                {reportTab === 'monthly' && monthlySummaries.length > 0 && (
-                  <select
-                    value={activeMonth?.monthKey || ''}
-                    onChange={(e) => setSelectedMonthKey(e.target.value)}
-                    aria-label="Select month"
-                    className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-600"
-                  >
-                    {monthlySummaries.map((m) => (
-                      <option key={m.monthKey} value={m.monthKey}>
-                        {m.label} — {m.totalPdfs} PDFs
-                      </option>
-                    ))}
-                  </select>
-                )}
+                <p className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Today Downloads
+                </p>
+                <p className="text-3xl font-bold text-slate-900 tabular-nums mt-1">
+                  {stats?.pdfsToday ?? 0}
+                </p>
               </div>
+
+              <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 text-left">
+                <div className="w-11 h-11 rounded-xl bg-yellow-50 text-yellow-500 flex items-center justify-center mb-3.5">
+                  <Star className="w-5 h-5" />
+                </div>
+                <p className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Today New Users
+                </p>
+                <p className="text-3xl font-bold text-slate-900 tabular-nums mt-1">
+                  {todayNewUsers}
+                </p>
+              </div>
+
+              <div className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 text-left">
+                <div className="w-11 h-11 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mb-3.5">
+                  <Wallet className="w-5 h-5" />
+                </div>
+                <p className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Total Balance
+                </p>
+                <p className="text-2xl sm:text-3xl font-bold text-slate-900 tabular-nums mt-1">
+                  {totalBalanceEtb.toFixed(2)}
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setFilter('requested');
+                  setActiveTab('users');
+                }}
+                className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 text-left transition-transform active:scale-[0.98] cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-xl bg-orange-50 text-orange-500 flex items-center justify-center mb-3.5">
+                  <CreditCard className="w-5 h-5" />
+                </div>
+                <p className="text-[11px] font-semibold tracking-wider text-slate-500 uppercase">
+                  Pending Requests
+                </p>
+                <p
+                  className={`text-3xl font-bold tabular-nums mt-1 ${
+                    pendingRequests.length > 0 ? 'text-amber-600' : 'text-slate-900'
+                  }`}
+                >
+                  {pendingRequests.length}
+                </p>
+              </button>
             </div>
 
-            {reportTab === 'daily' && (
-              <div className="p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
-                  <div>
-                    <p className="text-xs text-slate-500">Selected Date</p>
-                    <p className="text-sm font-semibold text-slate-900">
-                      {activeDay?.label || 'Today'}
-                      {activeDay?.dateKey === stats?.todayDateKey ? ' (Today)' : ''}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-500">Total PDFs on This Day</p>
-                    <p className="text-2xl font-bold text-teal-700 tabular-nums">
-                      {activeDay?.totalPdfs ?? 0}
-                    </p>
-                  </div>
+            {/* Top Admins + Recent Top Users */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Top Admins Card */}
+              <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5">
+                <div className="flex items-center gap-2.5 mb-4">
+                  <Trophy className="w-5 h-5 text-amber-500" />
+                  <h4 className="text-lg font-bold text-slate-900">Top Admins</h4>
                 </div>
-
-                {!activeDay || activeDay.users.length === 0 ? (
-                  <p className="text-sm text-slate-500 text-center py-4">
-                    No PDFs downloaded on {activeDay?.label || 'this day'}.
+                {adminUsers.length === 0 ? (
+                  <p className="text-sm text-slate-500 py-3">
+                    Admins will appear here after sending /start to the bot.
                   </p>
                 ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                    <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                            <th className="py-2.5 px-3.5">User</th>
-                            <th className="py-2.5 px-3.5 text-right">PDFs on Day</th>
-                            <th className="py-2.5 px-3.5 text-right">Total PDFs</th>
-                            <th className="py-2.5 px-3.5 text-right">Remaining Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-sm">
-                          {activeDay.users.map((u) => {
-                            const fullUser = userById.get(u.chatId);
-                            return (
-                              <tr key={u.chatId} className="hover:bg-slate-50">
-                                <td className="py-2.5 px-3.5">
-                                  <p className="font-medium text-slate-900">{u.displayName}</p>
-                                  <p className="text-xs text-slate-500 font-mono">
-                                    @{u.username} · {u.chatId}
-                                  </p>
-                                </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold text-teal-700">
-                                  {u.count}
-                                </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums text-slate-600">
-                                  {fullUser?.downloadsUsed ?? u.count}
-                                </td>
-                                <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
-                                  {u.isAdmin ? (
-                                    <span className="text-teal-700 font-semibold">Unlimited</span>
-                                  ) : (
-                                    <span className={u.remainingPoints <= 0 ? 'text-red-700 font-semibold' : 'text-slate-900 font-semibold'}>
-                                      {u.remainingPoints} pts ({u.remainingBirr} ETB)
-                                    </span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="lg:col-span-5 border border-slate-200 rounded-lg overflow-hidden">
-                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                        Downloads Log ({dayPdfs.length})
+                  <div className="divide-y divide-slate-100">
+                    {adminUsers.map((adm, idx) => (
+                      <div key={adm.chatId} className="py-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-700 font-bold text-sm flex items-center justify-center shrink-0 tabular-nums">
+                            {idx + 1}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[15px] font-bold text-slate-900 truncate">
+                              {adm.displayName}
+                            </p>
+                            <p className="text-[11px] font-medium text-slate-500 uppercase tracking-wide truncate">
+                              {regularUsers.length} User{regularUsers.length === 1 ? '' : 's'}
+                              {adm.username && adm.username !== 'no_username' ? ` · @${adm.username}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-lg font-bold text-sky-600 tabular-nums leading-tight">
+                            {adm.downloadsUsed}
+                          </p>
+                          <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                            PDFs
+                          </p>
+                        </div>
                       </div>
-                      <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
-                        {dayPdfs.map((rec) => {
-                          const who = userById.get(rec.chatId)?.displayName || rec.chatId;
-                          return (
-                            <div key={rec.id} className="px-3.5 py-2.5 text-xs flex items-center justify-between gap-3">
-                              <div className="min-w-0">
-                                <p className="font-medium text-slate-900 truncate">{rec.fullName}</p>
-                                <p className="text-slate-500 truncate">
-                                  {who} · {rec.fanMasked}
-                                </p>
-                              </div>
-                              <div className="text-right shrink-0 tabular-nums">
-                                <p className="font-mono text-slate-700">{formatAddisTimeClient(rec.createdAt)}</p>
-                                <p className="text-slate-500">
-                                  {rec.pointsDeducted > 0 ? '-1 pt' : 'Free'}
-                                </p>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                    ))}
                   </div>
                 )}
-              </div>
-            )}
+              </section>
 
-            {reportTab === 'weekly' && (
-              <div className="p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
-                  <div>
-                    <p className="text-xs text-slate-500">Period</p>
-                    <p className="text-sm font-semibold text-slate-900">Last 7 Days (Ethiopia GMT+3)</p>
+              {/* Recent Top Users Card */}
+              <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5">
+                <div className="flex items-center justify-between gap-2 mb-4">
+                  <div className="flex items-center gap-2.5">
+                    <Gem className="w-5 h-5 text-sky-500" />
+                    <h4 className="text-lg font-bold text-slate-900">Recent Top Users</h4>
                   </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-500">Total Weekly PDFs</p>
-                    <p className="text-2xl font-bold text-teal-700 tabular-nums">{stats?.pdfsWeek ?? 0}</p>
+                  {topUsers.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFilter('all');
+                        setActiveTab('users');
+                      }}
+                      className="text-xs font-semibold text-sky-600 hover:text-sky-700 cursor-pointer whitespace-nowrap"
+                    >
+                      View all
+                    </button>
+                  )}
+                </div>
+                {topUsers.length === 0 ? (
+                  <p className="text-sm text-slate-500 py-3">No registered users yet.</p>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {topUsers.slice(0, 8).map((u) => (
+                      <button
+                        key={u.chatId}
+                        type="button"
+                        onClick={() => setDetailUser(u)}
+                        className="w-full py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50/70 rounded-xl px-1.5 -mx-1.5 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0">
+                          <div className="w-10 h-10 rounded-full bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                            <User className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-[15px] font-bold text-slate-900 truncate">
+                              {u.displayName}
+                            </p>
+                            <p className="text-xs text-slate-500 font-mono truncate">
+                              ID: {u.chatId} · {u.points} pts
+                            </p>
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="text-lg font-bold text-slate-900 tabular-nums leading-tight">
+                            {u.downloadsUsed}
+                          </p>
+                          <p className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                            PDFs
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            {/* Pending Transfer Screenshots / Point Requests */}
+            {pendingRequests.length > 0 && (
+              <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] overflow-hidden">
+                <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+                  <div>
+                    <h4 className="text-base font-bold text-slate-900">
+                      Pending Payment Proofs ({pendingRequests.length})
+                    </h4>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Review submitted screenshots or receipts and credit points.
+                    </p>
                   </div>
                 </div>
-
-                {weekDays.filter((d) => d.totalPdfs > 0).length === 0 ? (
-                  <p className="text-sm text-slate-500 text-center py-4">No PDFs downloaded in the last 7 days.</p>
-                ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                    <div className="lg:col-span-5 border border-slate-200 rounded-lg overflow-hidden">
-                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                        Day-by-Day Totals
-                      </div>
-                      <div className="divide-y divide-slate-100">
-                        {weekDays.map((day) => (
-                          <div key={day.dateKey} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-900">
-                                {day.label}
-                                {day.dateKey === stats?.todayDateKey ? ' (Today)' : ''}
-                              </p>
-                              <p className="text-slate-500 truncate">
-                                {day.users.length > 0
-                                  ? day.users.map((u) => `${u.displayName} (${u.count})`).join(', ')
-                                  : 'No downloads'}
-                              </p>
-                            </div>
-                            <span className="font-mono tabular-nums font-semibold text-teal-700 shrink-0">
-                              {day.totalPdfs} PDF{day.totalPdfs === 1 ? '' : 's'}
-                            </span>
+                <div className="divide-y divide-slate-100">
+                  {pendingRequests.map((req) => {
+                    const reqUser = users.find((u) => u.chatId === req.chatId);
+                    const isBusy = busyKey === `req-${req.id}`;
+                    return (
+                      <div key={req.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900">{req.displayName}</span>
+                            <span className="text-xs font-mono text-slate-500">ID: {req.chatId}</span>
+                            {req.hasProof && (
+                              <button
+                                type="button"
+                                onClick={() => void openProofModal(req)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 rounded-lg transition-colors cursor-pointer"
+                              >
+                                <ImageIcon className="w-3.5 h-3.5" />
+                                View Screenshot
+                              </button>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                            <th className="py-2.5 px-3.5">User</th>
-                            <th className="py-2.5 px-3.5 text-right">7-Day PDFs</th>
-                            <th className="py-2.5 px-3.5 text-right">Remaining Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-sm">
-                          {weekUsers.map((u) => (
-                            <tr key={u.chatId} className="hover:bg-slate-50">
-                              <td className="py-2.5 px-3.5">
-                                <p className="font-medium text-slate-900">{u.displayName}</p>
-                                <p className="text-xs text-slate-500 font-mono">@{u.username} · {u.chatId}</p>
-                              </td>
-                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold text-teal-700">
-                                {u.count}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
-                                {u.isAdmin ? (
-                                  <span className="text-teal-700 font-semibold">Unlimited</span>
-                                ) : (
-                                  <span className={u.remainingPoints <= 0 ? 'text-red-700 font-semibold' : 'text-slate-900 font-semibold'}>
-                                    {u.remainingPoints} pts ({u.remainingBirr} ETB)
-                                  </span>
-                                )}
-                              </td>
-                            </tr>
+                          <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                            Balance: <span className="font-semibold text-slate-800">{reqUser?.points ?? 0} pts</span>
+                            <span className="mx-1.5">·</span>
+                            {formatRelativeTime(req.proofSubmittedAt || req.createdAt)}
+                          </p>
+                          {req.proofCaption && (
+                            <p className="text-xs text-slate-700 mt-1 bg-slate-50 rounded-lg px-2.5 py-1.5 break-words">
+                              {req.proofCaption}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {[1, 2, 5, 10].map((amt) => (
+                            <button
+                              key={amt}
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleResolve(req, 'approve', amt)}
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer tabular-nums"
+                            >
+                              <Check className="w-3 h-3" />+{amt}
+                            </button>
                           ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </div>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleResolve(req, 'dismiss')}
+                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg transition-colors cursor-pointer"
+                          >
+                            Dismiss
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
             )}
 
-            {reportTab === 'monthly' && (
-              <div className="p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-4 bg-slate-50 border border-slate-200 rounded-lg px-4 py-3">
-                  <div>
-                    <p className="text-xs text-slate-500">Selected Month</p>
-                    <p className="text-sm font-semibold text-slate-900">{activeMonth?.label || 'This Month'}</p>
+            {/* Daily, Weekly & Monthly Activity Report */}
+            <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] overflow-hidden">
+              <div className="p-5 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-sky-600" />
+                  <h4 className="text-base font-bold text-slate-900">PDF Activity Report</h4>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                    {[
+                      { key: 'daily' as ReportTab, label: `Daily (${stats?.pdfsToday ?? 0})` },
+                      { key: 'weekly' as ReportTab, label: `Weekly (${stats?.pdfsWeek ?? 0})` },
+                      { key: 'monthly' as ReportTab, label: `Monthly (${stats?.pdfsMonth ?? 0})` },
+                    ].map((tab) => (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setReportTab(tab.key)}
+                        className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                          reportTab === tab.key
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
                   </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-500">Total Monthly PDFs</p>
-                    <p className="text-2xl font-bold text-teal-700 tabular-nums">
+                  {reportTab === 'daily' && dailySummaries.length > 0 && (
+                    <select
+                      value={activeDay?.dateKey || ''}
+                      onChange={(e) => setSelectedDateKey(e.target.value)}
+                      aria-label="Select day"
+                      className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    >
+                      {dailySummaries.map((d) => (
+                        <option key={d.dateKey} value={d.dateKey}>
+                          {d.dateKey === stats?.todayDateKey ? `${d.label} (Today)` : d.label} — {d.totalPdfs}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {reportTab === 'monthly' && monthlySummaries.length > 0 && (
+                    <select
+                      value={activeMonth?.monthKey || ''}
+                      onChange={(e) => setSelectedMonthKey(e.target.value)}
+                      aria-label="Select month"
+                      className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-xl text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                    >
+                      {monthlySummaries.map((m) => (
+                        <option key={m.monthKey} value={m.monthKey}>
+                          {m.label} — {m.totalPdfs}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              </div>
+
+              {reportTab === 'daily' && (
+                <div className="p-5 space-y-4">
+                  <div className="flex items-center justify-between bg-slate-50 rounded-xl px-4 py-3">
+                    <div>
+                      <p className="text-xs text-slate-500">Selected Date</p>
+                      <p className="text-sm font-bold text-slate-900">
+                        {activeDay?.label || 'Today'}
+                        {activeDay?.dateKey === stats?.todayDateKey ? ' (Today)' : ''}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-xs text-slate-500">Total PDFs</p>
+                      <p className="text-2xl font-bold text-sky-600 tabular-nums">
+                        {activeDay?.totalPdfs ?? 0}
+                      </p>
+                    </div>
+                  </div>
+                  {!activeDay || activeDay.users.length === 0 ? (
+                    <p className="text-sm text-slate-500 text-center py-3">
+                      No PDFs downloaded on {activeDay?.label || 'this day'}.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {activeDay.users.map((u) => (
+                        <div key={u.chatId} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{u.displayName}</p>
+                            <p className="text-xs text-slate-500 font-mono">
+                              ID: {u.chatId} · {u.isAdmin ? 'Unlimited' : `${u.remainingPoints} pts (${u.remainingBirr} ETB)`}
+                            </p>
+                          </div>
+                          <span className="font-bold text-sky-600 tabular-nums shrink-0">
+                            {u.count} PDF{u.count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      ))}
+                      {dayPdfs.length > 0 && (
+                        <div className="pt-3 mt-2 space-y-1.5">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                            Recent Deliveries ({dayPdfs.length})
+                          </p>
+                          {dayPdfs.slice(0, 12).map((rec) => (
+                            <div key={rec.id} className="flex items-center justify-between text-xs text-slate-600 py-1">
+                              <span className="truncate">
+                                {userById.get(rec.chatId)?.displayName || rec.chatId} → {rec.fullName}
+                              </span>
+                              <span className="font-mono tabular-nums shrink-0 ml-2">
+                                {formatAddisTimeClient(rec.createdAt)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {reportTab === 'weekly' && (
+                <div className="p-5 space-y-4">
+                  <div className="flex items-center justify-between bg-slate-50 rounded-xl px-4 py-3">
+                    <div>
+                      <p className="text-xs text-slate-500">Last 7 Days</p>
+                      <p className="text-sm font-bold text-slate-900">Ethiopia GMT+3</p>
+                    </div>
+                    <p className="text-2xl font-bold text-sky-600 tabular-nums">{stats?.pdfsWeek ?? 0}</p>
+                  </div>
+                  {weekUsers.length === 0 ? (
+                    <p className="text-sm text-slate-500 text-center py-3">
+                      No PDFs downloaded in the last 7 days.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {weekUsers.map((u) => (
+                        <div key={u.chatId} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{u.displayName}</p>
+                            <p className="text-xs text-slate-500 font-mono">
+                              ID: {u.chatId} · {u.isAdmin ? 'Unlimited' : `${u.remainingPoints} pts (${u.remainingBirr} ETB)`}
+                            </p>
+                          </div>
+                          <span className="font-bold text-sky-600 tabular-nums shrink-0">
+                            {u.count} PDF{u.count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {reportTab === 'monthly' && (
+                <div className="p-5 space-y-4">
+                  <div className="flex items-center justify-between bg-slate-50 rounded-xl px-4 py-3">
+                    <div>
+                      <p className="text-xs text-slate-500">Selected Month</p>
+                      <p className="text-sm font-bold text-slate-900">{activeMonth?.label || 'This Month'}</p>
+                    </div>
+                    <p className="text-2xl font-bold text-sky-600 tabular-nums">
                       {activeMonth?.totalPdfs ?? 0}
                     </p>
                   </div>
-                </div>
-
-                {!activeMonth || activeMonth.users.length === 0 ? (
-                  <p className="text-sm text-slate-500 text-center py-4">
-                    No PDFs downloaded in {activeMonth?.label || 'this month'}.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                    <div className="lg:col-span-5 border border-slate-200 rounded-lg overflow-hidden">
-                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs font-medium text-slate-600">
-                        Daily Breakdown in {activeMonth.label}
-                      </div>
-                      <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
-                        {monthDays.map((day) => (
-                          <div key={day.dateKey} className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-                            <div className="min-w-0">
-                              <p className="font-semibold text-slate-900">{day.label}</p>
-                              <p className="text-slate-500 truncate">
-                                {day.users.length > 0
-                                  ? day.users.map((u) => `${u.displayName} (${u.count})`).join(', ')
-                                  : 'No downloads'}
-                              </p>
-                            </div>
-                            <span className="font-mono tabular-nums font-semibold text-teal-700 shrink-0">
-                              {day.totalPdfs} PDF{day.totalPdfs === 1 ? '' : 's'}
-                            </span>
+                  {!activeMonth || activeMonth.users.length === 0 ? (
+                    <p className="text-sm text-slate-500 text-center py-3">
+                      No PDFs downloaded in {activeMonth?.label || 'this month'}.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-slate-100">
+                      {activeMonth.users.map((u) => (
+                        <div key={u.chatId} className="py-2.5 flex items-center justify-between gap-3 text-sm">
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{u.displayName}</p>
+                            <p className="text-xs text-slate-500 font-mono">
+                              ID: {u.chatId} · {u.isAdmin ? 'Unlimited' : `${u.remainingPoints} pts (${u.remainingBirr} ETB)`}
+                            </p>
                           </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className="lg:col-span-7 overflow-x-auto border border-slate-200 rounded-lg">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                            <th className="py-2.5 px-3.5">User</th>
-                            <th className="py-2.5 px-3.5 text-right">Month PDFs</th>
-                            <th className="py-2.5 px-3.5 text-right">Remaining Balance</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-sm">
-                          {activeMonth.users.map((u) => (
-                            <tr key={u.chatId} className="hover:bg-slate-50">
-                              <td className="py-2.5 px-3.5">
-                                <p className="font-medium text-slate-900">{u.displayName}</p>
-                                <p className="text-xs text-slate-500 font-mono">@{u.username} · {u.chatId}</p>
-                              </td>
-                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums font-semibold text-teal-700">
-                                {u.count}
-                              </td>
-                              <td className="py-2.5 px-3.5 text-right font-mono tabular-nums">
-                                {u.isAdmin ? (
-                                  <span className="text-teal-700 font-semibold">Unlimited</span>
-                                ) : (
-                                  <span className={u.remainingPoints <= 0 ? 'text-red-700 font-semibold' : 'text-slate-900 font-semibold'}>
-                                    {u.remainingPoints} pts ({u.remainingBirr} ETB)
-                                  </span>
-                                )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-        );
-      })()}
-
-      {/* Pending Point Top-Up Requests */}
-      {pendingRequests.length > 0 && (
-        <section className="bg-white border border-amber-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 bg-amber-50 border-b border-amber-200 flex items-center justify-between gap-4">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-900">
-                Buy Points Requests ({pendingRequests.length})
-              </h3>
-              <p className="text-xs text-slate-600 mt-0.5">
-                Tap an amount to credit points immediately and notify the user on Telegram.
-              </p>
-            </div>
-          </div>
-          <div className="divide-y divide-slate-100">
-            {pendingRequests.map((req) => {
-              const reqUser = users.find((u) => u.chatId === req.chatId);
-              const isBusy = busyKey === `req-${req.id}`;
-              return (
-                <div
-                  key={req.id}
-                  className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm font-semibold text-slate-900">{req.displayName}</span>
-                      <span className="text-xs text-slate-500">@{req.username}</span>
-                      <span className="text-xs font-mono text-slate-500">ID: {req.chatId}</span>
-                      {req.hasProof ? (
-                        <button
-                          type="button"
-                          onClick={() => void openProofModal(req)}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                        >
-                          <ImageIcon className="w-3 h-3" />
-                          View Screenshot
-                        </button>
-                      ) : (
-                        <span className="text-xs text-amber-700 font-medium">No screenshot</span>
+                          <span className="font-bold text-sky-600 tabular-nums shrink-0">
+                            {u.count} PDF{u.count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      ))}
+                      {monthDays.filter((d) => d.totalPdfs > 0).length > 0 && (
+                        <div className="pt-3 mt-2 space-y-1">
+                          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                            Active Days
+                          </p>
+                          {monthDays
+                            .filter((d) => d.totalPdfs > 0)
+                            .map((d) => (
+                              <div key={d.dateKey} className="flex items-center justify-between text-xs text-slate-600 py-0.5">
+                                <span>{d.label}</span>
+                                <span className="font-semibold text-slate-800 tabular-nums">
+                                  {d.totalPdfs} PDF{d.totalPdfs === 1 ? '' : 's'}
+                                </span>
+                              </div>
+                            ))}
+                        </div>
                       )}
                     </div>
-                    <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                      Current balance: <span className="font-semibold text-slate-800">{reqUser?.points ?? 0} pts</span>
-                      <span className="mx-1.5" aria-hidden="true">·</span>
-                      Requested {formatRelativeTime(req.proofSubmittedAt || req.createdAt)}
-                      {req.proofCaption ? (
-                        <>
-                          <span className="mx-1.5" aria-hidden="true">·</span>
-                          <span className="text-slate-700">Note: {req.proofCaption}</span>
-                        </>
-                      ) : null}
-                    </p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                    {[1, 2, 5, 10].map((amt) => (
-                      <button
-                        key={amt}
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => void handleResolve(req, 'approve', amt)}
-                        className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md transition-colors inline-flex items-center gap-1 cursor-pointer whitespace-nowrap tabular-nums"
-                      >
-                        <Check className="w-3 h-3" />+{amt} pt{amt === 1 ? '' : 's'}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      disabled={isBusy}
-                      onClick={() => void handleResolve(req, 'dismiss')}
-                      className="px-2.5 py-1.5 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      Dismiss
-                    </button>
-                  </div>
+                  )}
                 </div>
-              );
-            })}
+              )}
+            </section>
           </div>
-        </section>
-      )}
+        )}
 
-      {/* Broadcast News + Optional Add User by ID */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center gap-2 mb-2.5">
-            <Megaphone className="w-4 h-4 text-teal-700" />
-            <h3 className="text-sm font-semibold text-slate-900">Broadcast News to All Users</h3>
-          </div>
-          <p className="text-xs text-slate-500 mb-3">
-            Send announcements or updates to all active Telegram users immediately.
-          </p>
-
-          <form onSubmit={(e) => void handleSendBroadcast(e)} className="space-y-3">
-            <textarea
-              rows={3}
-              maxLength={3500}
-              value={newsText}
-              onChange={(e) => setNewsText(e.target.value)}
-              placeholder="Write news or announcement for all users..."
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600 resize-none"
-            />
+        {/* USERS TAB */}
+        {activeTab === 'users' && (
+          <div className="space-y-4">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs text-slate-500 tabular-nums">
-                {newsText.length}/3500 chars
-              </span>
+              <h3 className="text-2xl font-bold tracking-tight text-slate-900">Users</h3>
               <button
-                type="submit"
-                disabled={busyKey === 'broadcast' || !newsText.trim()}
-                className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                type="button"
+                onClick={() => setAddUserOpen(true)}
+                className="px-4 py-2.5 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-sm transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[44px]"
               >
-                <Megaphone className="w-3.5 h-3.5" />
-                {busyKey === 'broadcast' ? 'Sending...' : 'Send News'}
+                <Plus className="w-4 h-4" />
+                Add User
               </button>
             </div>
-          </form>
-        </section>
 
-        <section className="lg:col-span-6 bg-white border border-slate-200 rounded-xl p-5">
-          <div className="flex items-center gap-2 mb-2.5">
-            <UserPlus className="w-4 h-4 text-teal-700" />
-            <h3 className="text-sm font-semibold text-slate-900">Add or Top Up User by Telegram ID</h3>
+            {/* Search Input */}
+            <div className="flex items-center gap-2.5">
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search by ID or username..."
+                  className="w-full h-12 px-4 text-sm bg-white rounded-xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setQuery(query.trim())}
+                aria-label="Search users"
+                className="h-12 w-12 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Compact Filter Tabs */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+              {[
+                { key: 'all' as UserFilter, label: `All (${tgUsers.length})` },
+                { key: 'active' as UserFilter, label: `Active (${tgUsers.filter((u) => u.isAdmin || u.points > 0).length})` },
+                { key: 'zero' as UserFilter, label: `0 Points (${regularUsers.filter((u) => u.points <= 0).length})` },
+                { key: 'requested' as UserFilter, label: `Requests (${pendingRequests.length})` },
+              ].map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setFilter(item.key)}
+                  className={`px-3.5 py-2 text-xs font-semibold rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    filter === item.key
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-white text-slate-600 hover:text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.05)]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {/* User Cards */}
+            {filteredUsers.length === 0 ? (
+              <div className="bg-white rounded-2xl shadow-sm p-8 text-center text-sm text-slate-500">
+                No matching users found.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredUsers.map((u) => (
+                  <div
+                    key={u.chatId}
+                    className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-4 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[16px] font-bold text-slate-900 truncate">
+                        {u.displayName}
+                      </p>
+                      <p className="text-xs text-slate-500 font-mono mt-0.5 truncate">
+                        ID: {u.chatId}
+                      </p>
+                      <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                        {u.isAdmin ? (
+                          <span className="font-semibold text-sky-600">
+                            Admin · Unlimited · {u.downloadsUsed} PDFs
+                          </span>
+                        ) : (
+                          <>
+                            Points: <span className="font-semibold text-slate-900">{u.points}</span>
+                            <span className="mx-1.5 text-slate-300">·</span>
+                            PDFs: <span className="font-semibold text-slate-900">{u.downloadsUsed}</span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setDetailUser(u)}
+                        className="px-3 py-2 min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        <Info className="w-4 h-4 text-sky-600" />
+                        <span>Detail</span>
+                      </button>
+
+                      {!u.isAdmin && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPointsUser(u);
+                              setCustomPointsInput(String(u.points));
+                            }}
+                            className="px-3 py-2 min-h-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            <Scale className="w-4 h-4 text-slate-700" />
+                            <span>Limit</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUser(u)}
+                            className="px-3.5 py-2 min-h-[44px] rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center justify-center transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Remove
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
-          <p className="text-xs text-slate-500 mb-4">
-            New Telegram users join automatically when they press <span className="font-mono">/start</span>. You can also add or credit a User ID directly here.
-          </p>
+        )}
 
-          <form onSubmit={(e) => void handleRegisterUser(e)} className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
-              <div className="sm:col-span-5">
-                <label htmlFor="new-user-id" className="block text-xs font-medium text-slate-700 mb-1">
-                  User ID (Chat ID)
+        {/* NEWS TAB */}
+        {activeTab === 'news' && (
+          <div className="space-y-5">
+            <h3 className="text-2xl font-bold tracking-tight text-slate-900">News &amp; Settings</h3>
+
+            <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center shrink-0">
+                  <Megaphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-base font-bold text-slate-900">Broadcast News</h4>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    Deliver announcement to {regularUsers.length} registered Telegram user{regularUsers.length === 1 ? '' : 's'}.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={(e) => void handleSendBroadcast(e)} className="space-y-3">
+                <textarea
+                  rows={5}
+                  maxLength={3500}
+                  value={newsText}
+                  onChange={(e) => setNewsText(e.target.value)}
+                  placeholder="Write news or announcement for all bot users..."
+                  className="w-full px-4 py-3 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500 resize-none"
+                />
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-xs text-slate-400 tabular-nums">{newsText.length}/3500</span>
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'broadcast' || !newsText.trim()}
+                    className="px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <Megaphone className="w-4 h-4" />
+                    {busyKey === 'broadcast' ? 'Sending...' : 'Send News'}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <section className="bg-white rounded-2xl shadow-[0_1px_3px_rgba(15,23,42,0.06)] p-5 space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                  <Save className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-base font-bold text-slate-900">Bot Settings</h4>
+                  <p className="text-xs text-slate-500">
+                    One-time welcome bonus and support contact username.
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={(e) => void handleSavePolicy(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    Starter Bonus Points (once per user)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={1000}
+                    value={starterInput}
+                    onChange={(e) => setStarterInput(e.target.value)}
+                    className="w-full h-11 px-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl tabular-nums focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    Admin Contact (@username)
+                  </label>
+                  <input
+                    type="text"
+                    value={contactInput}
+                    onChange={(e) => setContactInput(e.target.value)}
+                    placeholder="@admin"
+                    className="w-full h-11 px-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={busyKey === 'settings'}
+                    className="px-5 py-2.5 min-h-[44px] text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl transition-colors inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                  >
+                    <Save className="w-4 h-4" />
+                    {busyKey === 'settings' ? 'Saving...' : 'Save Settings'}
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Tab Bar (Mobile & Telegram Mini App) */}
+      <nav
+        aria-label="Admin navigation"
+        className={`fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3 items-center ${
+          isMiniApp ? '' : 'lg:hidden'
+        }`}
+      >
+        {TAB_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.key;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => setActiveTab(item.key)}
+              className={`h-full flex flex-col items-center justify-center gap-1 transition-colors cursor-pointer ${
+                isActive ? 'text-sky-600' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] font-bold tracking-wider">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Add User Modal */}
+      {addUserOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setAddUserOpen(false)}
+        >
+          <div
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <UserPlus className="w-5 h-5 text-sky-600" />
+                <h4 className="text-lg font-bold text-slate-900">Add User</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAddUserOpen(false)}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={(e) => void handleRegisterUser(e)} className="space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Telegram Chat ID
                 </label>
                 <input
-                  id="new-user-id"
                   type="text"
+                  required
                   value={newUserId}
                   onChange={(e) => setNewUserId(e.target.value)}
-                  placeholder="e.g. 5820941123"
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  placeholder="123456789"
+                  className="w-full h-11 px-3.5 text-sm font-mono bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>
-              <div className="sm:col-span-4">
-                <label htmlFor="new-user-name" className="block text-xs font-medium text-slate-700 mb-1">
-                  Name (optional)
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Display Name (optional)
                 </label>
                 <input
-                  id="new-user-name"
                   type="text"
-                  maxLength={64}
                   value={newUserName}
                   onChange={(e) => setNewUserName(e.target.value)}
-                  placeholder="Auto from Telegram"
-                  className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  placeholder="Abebe Kebede"
+                  className="w-full h-11 px-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
               </div>
-              <div className="sm:col-span-3">
-                <label htmlFor="new-user-points" className="block text-xs font-medium text-slate-700 mb-1">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
                   Points
                 </label>
                 <input
-                  id="new-user-points"
                   type="number"
                   min={0}
                   max={10000}
                   value={newUserPoints}
                   onChange={(e) => setNewUserPoints(e.target.value)}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  className="w-full h-11 px-3.5 text-sm tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
                 />
+              </div>
+              <button
+                type="submit"
+                disabled={busyKey === 'add-user'}
+                className="w-full h-12 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-xl transition-colors cursor-pointer"
+              >
+                {busyKey === 'add-user' ? 'Saving...' : 'Save User'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* User Detail Modal */}
+      {detailUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setDetailUser(null)}
+        >
+          <div
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-lg font-bold text-slate-900">{detailUser.displayName}</h4>
+                <p className="text-xs font-mono text-slate-500 mt-0.5">
+                  @{detailUser.username || 'no_username'} · ID: {detailUser.chatId}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailUser(null)}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="bg-slate-50 rounded-xl p-3.5">
+                <p className="text-[11px] font-semibold text-slate-400 uppercase">Balance</p>
+                <p className="text-lg font-bold text-slate-900 tabular-nums mt-0.5">
+                  {detailUser.isAdmin ? 'Unlimited' : `${detailUser.points} pts`}
+                </p>
+                {!detailUser.isAdmin && (
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {detailUser.balanceEtb ?? detailUser.points * 15} ETB
+                  </p>
+                )}
+              </div>
+              <div className="bg-slate-50 rounded-xl p-3.5">
+                <p className="text-[11px] font-semibold text-slate-400 uppercase">Total PDFs</p>
+                <p className="text-lg font-bold text-sky-600 tabular-nums mt-0.5">
+                  {detailUser.downloadsUsed}
+                </p>
+                <p className="text-xs text-slate-500 tabular-nums">
+                  Today: {detailUser.todayPdfs ?? 0} · 7d: {detailUser.weeklyPdfs ?? 0}
+                </p>
+              </div>
+            </div>
+            <div className="text-xs text-slate-600 space-y-1 border-t border-slate-100 pt-3 tabular-nums">
+              <p>Language: <span className="font-semibold uppercase">{detailUser.language}</span></p>
+              <p>Unique IDs verified: <span className="font-semibold">{detailUser.verifiedFans.length}</span></p>
+              <p>Last active: <span className="font-semibold">{formatRelativeTime(detailUser.updatedAt)}</span></p>
+            </div>
+            {!detailUser.isAdmin && (
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const u = detailUser;
+                    setDetailUser(null);
+                    setPointsUser(u);
+                    setCustomPointsInput(String(u.points));
+                  }}
+                  className="flex-1 h-11 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl cursor-pointer"
+                >
+                  Adjust Points
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteUser(detailUser)}
+                  className="h-11 px-4 text-sm font-semibold text-white bg-rose-500 hover:bg-rose-600 rounded-xl cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Adjust Points / Limit Modal */}
+      {pointsUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setPointsUser(null)}
+        >
+          <div
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-lg font-bold text-slate-900">{pointsUser.displayName}</h4>
+                <p className="text-xs font-mono text-slate-500 mt-0.5">
+                  ID: {pointsUser.chatId} · Current: {pointsUser.points} pts
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPointsUser(null)}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-semibold text-slate-500 uppercase">Quick Adjust</p>
+              <div className="grid grid-cols-4 gap-2">
+                {[1, 2, 5, 10].map((amt) => (
+                  <button
+                    key={`add-${amt}`}
+                    type="button"
+                    disabled={busyKey === `user-${pointsUser.chatId}`}
+                    onClick={() => void handleQuickAdjust(pointsUser, amt)}
+                    className="h-11 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-sm font-bold tabular-nums inline-flex items-center justify-center gap-0.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {amt}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[-1, -2, -5].map((amt) => (
+                  <button
+                    key={`rem-${amt}`}
+                    type="button"
+                    disabled={busyKey === `user-${pointsUser.chatId}`}
+                    onClick={() => void handleQuickAdjust(pointsUser, amt)}
+                    className="h-11 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-800 text-sm font-bold tabular-nums inline-flex items-center justify-center gap-0.5 cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                    {Math.abs(amt)}
+                  </button>
+                ))}
               </div>
             </div>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={busyKey === 'add-user' || !newUserId.trim()}
-                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                {busyKey === 'add-user' ? 'Saving...' : 'Add / Credit User'}
-              </button>
-            </div>
-          </form>
-        </section>
-      </div>
-
-      {/* Starter Bonus & Admin Contact Settings Bar */}
-      <form
-        onSubmit={(e) => void handleSavePolicy(e)}
-        className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1">
-          <div>
-            <label htmlFor="starter-points" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Free Starter Points (1x per new user)
-            </label>
-            <input
-              id="starter-points"
-              type="number"
-              min={0}
-              max={1000}
-              value={starterInput}
-              onChange={(e) => setStarterInput(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
-            />
-          </div>
-          <div>
-            <label htmlFor="admin-contact" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Admin Contact Shown on Buy Points
-            </label>
-            <input
-              id="admin-contact"
-              type="text"
-              maxLength={120}
-              value={contactInput}
-              onChange={(e) => setContactInput(e.target.value)}
-              placeholder="@YourAdminUsername or 0911..."
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
-            />
-          </div>
-        </div>
-
-        <button
-          type="submit"
-          disabled={busyKey === 'settings'}
-          className="px-4 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-1.5 self-start lg:self-auto whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Save className="w-3.5 h-3.5" />
-          {busyKey === 'settings' ? 'Saving...' : 'Save Policy'}
-        </button>
-      </form>
-
-      {/* Full Users Directory & Quick Point Control Table */}
-      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <h3 className="text-base font-semibold text-slate-900">User Accounts &amp; Points</h3>
-              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                Showing {filteredUsers.length} of {users.length} accounts (saved balances stay exact across leave &amp; restart)
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
+            <div className="border-t border-slate-100 pt-4 space-y-2.5">
+              <label className="block text-xs font-semibold text-slate-500 uppercase">
+                Set Exact Balance
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={customPointsInput}
+                  onChange={(e) => setCustomPointsInput(e.target.value)}
+                  className="flex-1 h-11 px-3.5 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+                <button
+                  type="button"
+                  disabled={busyKey === `user-${pointsUser.chatId}`}
+                  onClick={() => void handleSetExactPoints(pointsUser)}
+                  className="h-11 px-5 text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-xl cursor-pointer whitespace-nowrap"
+                >
+                  Save
+                </button>
+              </div>
+              <label className="flex items-center gap-2 text-xs text-slate-600 pt-1 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={notifyOnAdd}
                   onChange={(e) => setNotifyOnAdd(e.target.checked)}
-                  className="rounded border-slate-300 text-teal-700 focus:ring-teal-600"
+                  className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                 />
-                Notify user on Telegram when adding
+                Notify user on Telegram when points are added
               </label>
-
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search name, @user, or User ID..."
-                  className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
-                />
-              </div>
             </div>
           </div>
+        </div>
+      )}
 
-          {/* Segmented Filter Tabs */}
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
-            {[
-              { key: 'all' as UserFilter, label: `All (${users.length})` },
-              { key: 'requested' as UserFilter, label: `Requested (${pendingRequests.length})` },
-              {
-                key: 'zero' as UserFilter,
-                label: `0 Points (${users.filter((u) => !u.isAdmin && u.points <= 0).length})`,
-              },
-              {
-                key: 'active' as UserFilter,
-                label: `With Points (${users.filter((u) => u.isAdmin || u.points > 0).length})`,
-              },
-            ].map((tab) => (
+      {/* Remove User Confirm Modal */}
+      {confirmDeleteUser && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setConfirmDeleteUser(null)}
+        >
+          <div
+            className="bg-white w-full max-w-sm rounded-2xl p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h4 className="text-lg font-bold text-slate-900">Remove User?</h4>
+            <p className="text-sm text-slate-600">
+              Remove <span className="font-semibold text-slate-900">{confirmDeleteUser.displayName}</span> (
+              <span className="font-mono">{confirmDeleteUser.chatId}</span>) from the bot list?
+            </p>
+            <div className="flex items-center justify-end gap-2 pt-2">
               <button
-                key={tab.key}
                 type="button"
-                onClick={() => setFilter(tab.key)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer tabular-nums ${
-                  filter === tab.key
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={() => setConfirmDeleteUser(null)}
+                className="px-4 h-10 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
               >
-                {tab.label}
+                Cancel
               </button>
-            ))}
+              <button
+                type="button"
+                disabled={busyKey === `user-${confirmDeleteUser.chatId}`}
+                onClick={() => void handleDeleteUser(confirmDeleteUser)}
+                className="px-4 h-10 text-sm font-semibold text-white bg-rose-500 hover:bg-rose-600 disabled:opacity-50 rounded-xl cursor-pointer"
+              >
+                {busyKey === `user-${confirmDeleteUser.chatId}` ? 'Removing...' : 'Remove'}
+              </button>
+            </div>
           </div>
         </div>
+      )}
 
-        {loading && users.length === 0 ? (
-          <div className="p-6 space-y-3">
-            {[1, 2, 3, 4].map((n) => (
-              <div key={n} className="h-11 bg-slate-100 rounded animate-pulse" />
-            ))}
-          </div>
-        ) : filteredUsers.length === 0 ? (
-          <div className="p-10 text-center">
-            <p className="text-sm text-slate-600">No users match this filter.</p>
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-600">
-                  <th className="py-3 px-4">User ID</th>
-                  <th className="py-3 px-4">User</th>
-                  <th className="py-3 px-4">State</th>
-                  <th className="py-3 px-4 text-right">Points Used</th>
-                  <th className="py-3 px-4 text-right">PDFs (Today / Total)</th>
-                  <th className="py-3 px-4 text-right">Points Left</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredUsers.map((user) => {
-                  const isBusy = busyKey === `user-${user.chatId}`;
-                  const isEditingCustom = customUserChatId === user.chatId;
-                  const isConfirmingDelete = confirmDeleteId === user.chatId;
-                  const hasPendingReq = pendingChatIds.has(user.chatId);
-                  const canDelete = !user.isAdmin && user.chatId !== 'web-console';
-                  return (
-                    <tr key={user.chatId} className="hover:bg-slate-50 transition-colors">
-                      <td className="py-3 px-4 font-mono tabular-nums text-xs text-slate-600">
-                        {user.chatId}
-                      </td>
-                      <td className="py-3 px-4">
-                        <p className="font-medium text-slate-900">{user.displayName}</p>
-                        <p className="text-xs text-slate-500">
-                          @{user.username}
-                          <span className="mx-1.5" aria-hidden="true">·</span>
-                          {formatRelativeTime(user.updatedAt)}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 text-xs font-medium whitespace-nowrap">
-                        {user.isAdmin ? (
-                          <span className="text-teal-700">Admin · Unlimited</span>
-                        ) : hasPendingReq ? (
-                          <span className="text-amber-700">Requested top-up</span>
-                        ) : user.points <= 0 ? (
-                          <span className="text-red-700">Out of points</span>
-                        ) : (
-                          <span className="text-emerald-700">Active</span>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
-                        {user.verifiedFans?.length ?? 0}
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-500">
-                        <span className={(user.todayPdfs ?? 0) > 0 ? 'font-semibold text-teal-700' : ''}>
-                          {user.todayPdfs ?? 0}
-                        </span>
-                        {' / '}
-                        {user.downloadsUsed}
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-mono tabular-nums font-semibold ${
-                          user.isAdmin
-                            ? 'text-teal-700'
-                            : user.points <= 0
-                              ? 'text-red-700'
-                              : 'text-slate-900'
-                        }`}
-                      >
-                        {user.isAdmin ? (
-                          'Unlimited'
-                        ) : (
-                          <div>
-                            <span>{user.points} pts</span>
-                            <p className="text-[11px] font-normal text-slate-500">{user.balanceEtb} ETB</p>
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        {isEditingCustom ? (
-                          <div className="inline-flex items-center gap-1.5">
-                            <input
-                              type="number"
-                              min={0}
-                              max={10000}
-                              value={customUserAmount}
-                              onChange={(e) => setCustomUserAmount(e.target.value)}
-                              placeholder="Set pts"
-                              className="w-20 px-2 py-1 text-xs font-mono tabular-nums bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-teal-600"
-                            />
-                            <button
-                              type="button"
-                              disabled={isBusy || customUserAmount === ''}
-                              onClick={() => void handleSetCustomUserPoints(user)}
-                              className="px-2.5 py-1 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 rounded-md cursor-pointer whitespace-nowrap"
-                            >
-                              Set
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCustomUserChatId(null);
-                                setCustomUserAmount('');
-                              }}
-                              className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                              aria-label="Cancel custom edit"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex flex-wrap items-center justify-end gap-1">
-                            {[1, 2, 5].map((amt) => (
-                              <button
-                                key={`rem-${amt}`}
-                                type="button"
-                                disabled={isBusy || user.points <= 0 || Boolean(user.isAdmin)}
-                                onClick={() => void handleQuickAdjust(user, -amt)}
-                                className="px-2 py-1 text-xs font-medium text-red-700 bg-red-50 hover:bg-red-100 disabled:opacity-40 rounded-md transition-colors inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap tabular-nums"
-                                title={`Remove ${amt} point${amt === 1 ? '' : 's'}`}
-                              >
-                                <Minus className="w-3 h-3" />
-                                {amt}
-                              </button>
-                            ))}
-                            <span className="w-px h-4 bg-slate-200 mx-0.5" aria-hidden="true" />
-                            {[1, 2, 5, 10].map((amt) => (
-                              <button
-                                key={`add-${amt}`}
-                                type="button"
-                                disabled={isBusy || Boolean(user.isAdmin)}
-                                onClick={() => void handleQuickAdjust(user, amt)}
-                                className="px-2 py-1 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 disabled:opacity-50 rounded-md transition-colors inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap tabular-nums"
-                                title={`Add ${amt} point${amt === 1 ? '' : 's'}`}
-                              >
-                                <Plus className="w-3 h-3" />
-                                {amt}
-                              </button>
-                            ))}
-                            <button
-                              type="button"
-                              disabled={isBusy || Boolean(user.isAdmin)}
-                              onClick={() => {
-                                setCustomUserChatId(user.chatId);
-                                setCustomUserAmount(String(user.points));
-                              }}
-                              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-                            >
-                              Set
-                            </button>
-                            {canDelete && (
-                              isConfirmingDelete ? (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={isBusy}
-                                    onClick={() => void handleDeleteUser(user)}
-                                    className="px-2 py-1 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md cursor-pointer whitespace-nowrap"
-                                  >
-                                    Confirm
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteId(null)}
-                                    className="p-1 text-slate-500 hover:text-slate-800 cursor-pointer"
-                                    aria-label="Cancel remove user"
-                                  >
-                                    <X className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => setConfirmDeleteId(user.chatId)}
-                                  className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors cursor-pointer"
-                                  title="Remove user"
-                                  aria-label={`Remove ${user.displayName}`}
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )
-                            )}
-                          </div>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      {/* Transfer Screenshot Modal */}
+      {/* Proof Screenshot Lightbox Modal */}
       {proofModal && (
         <div
-          className="fixed inset-0 z-50 bg-slate-900/70 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={closeProofModal}
         >
           <div
-            className="bg-white rounded-xl max-w-2xl w-full max-h-[90vh] overflow-hidden shadow-xl flex flex-col"
+            className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-4">
+            <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3">
               <div className="min-w-0">
-                <h4 className="text-sm font-semibold text-slate-900 truncate">
-                  Payment Transfer Screenshot — {proofModal.req.displayName}
+                <h4 className="text-sm font-bold text-slate-900 truncate">
+                  Transfer Screenshot — {proofModal.req.displayName}
                 </h4>
-                <p className="text-xs text-slate-500 font-mono">
-                  @{proofModal.req.username} · ID: {proofModal.req.chatId}
-                </p>
+                <p className="text-xs font-mono text-slate-500">ID: {proofModal.req.chatId}</p>
               </div>
               <button
                 type="button"
                 onClick={closeProofModal}
-                className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md cursor-pointer"
-                aria-label="Close screenshot preview"
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close"
               >
-                <X className="w-4 h-4" />
+                <X className="w-5 h-5" />
               </button>
             </div>
-
-            <div className="p-5 overflow-y-auto flex-1 flex flex-col items-center justify-center bg-slate-50 min-h-[260px]">
+            <div className="p-4 overflow-auto flex items-center justify-center bg-slate-50 min-h-[240px]">
               {proofModal.loading ? (
                 <p className="text-sm text-slate-500">Loading screenshot...</p>
+              ) : proofModal.error ? (
+                <p className="text-sm text-rose-700 text-center">{proofModal.error}</p>
               ) : proofModal.imageUrl ? (
                 <img
                   src={proofModal.imageUrl}
                   alt={`Payment proof from ${proofModal.req.displayName}`}
-                  className="max-h-[60vh] w-auto rounded-lg border border-slate-200 bg-white object-contain"
+                  referrerPolicy="no-referrer"
+                  className="max-h-[65vh] w-auto rounded-xl object-contain"
                 />
-              ) : (
-                <p className="text-sm text-red-700">{proofModal.error || 'Screenshot unavailable.'}</p>
-              )}
-              {proofModal.req.proofCaption && (
-                <p className="text-xs text-slate-700 mt-3 bg-white border border-slate-200 rounded-md px-3 py-2 w-full">
-                  <span className="font-semibold">Note:</span> {proofModal.req.proofCaption}
-                </p>
-              )}
-            </div>
-
-            <div className="px-5 py-3.5 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 bg-white">
-              {[1, 2, 5, 10].map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  disabled={busyKey === `req-${proofModal.req.id}`}
-                  onClick={() => {
-                    const target = proofModal.req;
-                    closeProofModal();
-                    void handleResolve(target, 'approve', amt);
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-md inline-flex items-center gap-1 cursor-pointer tabular-nums"
-                >
-                  <Check className="w-3 h-3" />+{amt} pt{amt === 1 ? '' : 's'}
-                </button>
-              ))}
-              <button
-                type="button"
-                disabled={busyKey === `req-${proofModal.req.id}`}
-                onClick={() => {
-                  const target = proofModal.req;
-                  closeProofModal();
-                  void handleResolve(target, 'dismiss');
-                }}
-                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-md cursor-pointer"
-              >
-                Dismiss
-              </button>
+              ) : null}
             </div>
           </div>
         </div>

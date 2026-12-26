@@ -17,6 +17,7 @@ import {
   createPointRequest,
   formatAddisDayLabel,
   formatAddisMonthLabel,
+  getAdminChatIds,
   getOrCreateUser,
   isAdminChatId,
   loadStore,
@@ -113,7 +114,7 @@ export function getTelegramRuntimeStatus(): {
     configured: isTelegramConfigured(),
     pollingActive,
     botUsername: cachedBotInfo?.username || null,
-    adminChatConfigured: Boolean(process.env.TELEGRAM_ADMIN_CHAT_ID?.trim()),
+    adminChatConfigured: getAdminChatIds().length > 0,
     webhookSecretConfigured: Boolean(process.env.TELEGRAM_WEBHOOK_SECRET?.trim()),
     lastError: lastPollingError,
   };
@@ -736,8 +737,25 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n');
 
+  const rawAppUrl =
+    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
+      ? process.env.APP_URL
+      : process.env.RENDER_EXTERNAL_URL || '';
+  const cleanAppUrl = rawAppUrl.trim().replace(/\/+$/, '');
+  const webAppRow = cleanAppUrl.startsWith('https://')
+    ? [
+        [
+          {
+            text: lang === 'am' ? '📱 አድሚን ፓናል ክፈት (Admin App)' : '📱 Open FAYDA ADMIN App',
+            web_app: { url: `${cleanAppUrl}/?tgAdmin=1` },
+          },
+        ],
+      ]
+    : [];
+
   const replyMarkup = {
     inline_keyboard: [
+      ...webAppRow,
       [
         {
           text:
@@ -1532,48 +1550,34 @@ async function handlePointsRequest(chatId: string, user: BotUser): Promise<void>
 
   awaitingPhoneForForgotChats.delete(chatId);
   awaitingPaymentProofChats.add(chatId);
-  const contact = loadStore().settings.adminContact.trim();
-  const contactNote = contact
-    ? user.language === 'am'
-      ? `\n📞 አድሚን አድራሻ: *${contact}*`
-      : user.language === 'om'
-        ? `\n📞 Teessoo Admin: *${contact}*`
-        : `\n📞 Admin contact: *${contact}*`
-    : '';
+  const priceEtb = user.pdfPriceEtb || 15;
+  const creditEtb = user.balanceEtb ?? user.points * priceEtb;
+  const neededEtb = Math.max(0, priceEtb - creditEtb);
+  const creditLine =
+    neededEtb > 0
+      ? `💰 Your credit: *${creditEtb} ETB* — send *${neededEtb} ETB* more for your next PDF.`
+      : `💰 Your credit: *${creditEtb} ETB* (*${user.points}* PDF${user.points === 1 ? '' : 's'} ready).`;
 
-  const textMsg =
-    user.language === 'am'
-      ? [
-          '💰 *ፖይንት ይግዙ (Buy Points)*',
-          '',
-          `• ዋጋ: *1 ፖይንት = ${user.pdfPriceEtb} ETB*`,
-          `• ቀሪ ፖይንት: *${user.points}*`,
-          `• Chat ID: \`${chatId}\`${contactNote}`,
-          '',
-          '📸 *Screenshot: ይላኩ*',
-          'የክፍያውን transfer screenshot አሁኑኑ ይላኩ።',
-        ].join('\n')
-      : user.language === 'om'
-        ? [
-            '💰 *Pooyintii Biti (Buy Points)*',
-            '',
-            `• Gatii: *1 pooyintii = ${user.pdfPriceEtb} ETB*`,
-            `• Balance ammaa: *${user.points}*`,
-            `• Chat ID: \`${chatId}\`${contactNote}`,
-            '',
-            '📸 *Screenshot: ergaa*',
-            'Transfer screenshot kaffaltii amma ergaa.',
-          ].join('\n')
-        : [
-            '💰 *Buy Points*',
-            '',
-            `• Price: *1 point = ${user.pdfPriceEtb} ETB*`,
-            `• Current balance: *${user.points} pt${user.points === 1 ? '' : 's'}*`,
-            `• Chat ID: \`${chatId}\`${contactNote}`,
-            '',
-            '📸 *Send Screenshot:*',
-            'Please send your payment transfer screenshot now.',
-          ].join('\n');
+  const textMsg = [
+    '🚀 *Download your Fayda ID PDF — instantly!*',
+    '',
+    `💵 Only *${priceEtb} ETB* per PDF — pay once, get it in seconds.`,
+    '⚡️ Points are added automatically the moment your payment is confirmed.',
+    '🎁 Pay more, get bonus FREE PDFs — see the deals below! 👇',
+    creditLine,
+    '',
+    '📱 *Telebirr:* `0920251795`',
+    '👤 *Account:* Melese mamo',
+    '',
+    '🏦 *CBE:* `1000085167646`',
+    '👤 *Account:* kaleb zewedu woldesenbet',
+    '',
+    '💳 *Pay with Telebirr or CBE, then:*',
+    '• Send the official 127 SMS text or receipt link (⚡️ Recommended for instant auto-approval!), or',
+    '• 📸 Send a screenshot of the receipt',
+    '',
+    "✅ That's it — your downloads land in your account right away.",
+  ].join('\n');
 
   await sendTelegramMessage(chatId, textMsg, {
     inline_keyboard: [
@@ -1656,8 +1660,8 @@ async function handlePaymentProofSubmission(
     getMainReplyKeyboard(user.language, chatId)
   );
 
-  const adminChatId = process.env.TELEGRAM_ADMIN_CHAT_ID?.trim();
-  if (adminChatId && adminChatId !== chatId && isTelegramConfigured()) {
+  const adminTargets = getAdminChatIds().filter((id) => id !== chatId);
+  if (adminTargets.length > 0 && isTelegramConfigured()) {
     const uname =
       user.username && user.username !== 'no_username' && user.username !== 'telegram_user'
         ? ` (@${safeMdText(user.username)})`
@@ -1669,15 +1673,79 @@ async function handlePaymentProofSubmission(
       `👤 *${safeMdText(user.displayName)}*${uname}`,
       `🆔 Chat ID: \`${chatId}\`${noteLine}`,
     ].join('\n');
-    try {
-      if (kind === 'photo') {
-        await sendTelegramPhotoByFileId(adminChatId, fileId, adminCaption);
-      } else {
-        await sendTelegramDocumentByFileId(adminChatId, fileId, adminCaption);
-      }
-    } catch {
-      void sendTelegramMessage(adminChatId, adminCaption).catch(() => {});
-    }
+    await Promise.all(
+      adminTargets.map(async (targetAdminId) => {
+        try {
+          if (kind === 'photo') {
+            await sendTelegramPhotoByFileId(targetAdminId, fileId, adminCaption);
+          } else {
+            await sendTelegramDocumentByFileId(targetAdminId, fileId, adminCaption);
+          }
+        } catch {
+          void sendTelegramMessage(targetAdminId, adminCaption).catch(() => {});
+        }
+      })
+    );
+  }
+}
+
+async function handlePaymentTextProofSubmission(
+  chatId: string,
+  user: BotUser,
+  receiptText: string
+): Promise<void> {
+  awaitingPaymentProofChats.delete(chatId);
+  const { request } = createPointRequest(user);
+  const store = loadStore();
+  const liveReq = store.pointRequests.find((r) => r.id === request.id);
+  if (liveReq) {
+    liveReq.proofCaption = receiptText.slice(0, 600);
+    liveReq.proofSubmittedAt = new Date().toISOString();
+    liveReq.createdAt = liveReq.proofSubmittedAt;
+    saveStore(store);
+  }
+
+  await sendTelegramMessage(
+    chatId,
+    user.language === 'am'
+      ? [
+          '✅ *የክፍያ መረጃዎ (SMS / Receipt) ደርሶናል!*',
+          '',
+          `• Chat ID: \`${chatId}\``,
+          `• ቀሪ ፖይንት: *${user.points}*`,
+          '',
+          'ለአድሚኑ ተልኳል። አድሚኑ እንዳረጋገጠው ፖይንትዎ ተጨምሮ በዚሁ ቦት ይነገርዎታል።',
+        ].join('\n')
+      : [
+          '✅ *Payment receipt received!*',
+          '',
+          `• Your Chat ID: \`${chatId}\``,
+          `• Current balance: *${user.points} pt${user.points === 1 ? '' : 's'}*`,
+          '',
+          'Sent to the admin for verification. You will be notified once your points are added.',
+        ].join('\n'),
+    getMainReplyKeyboard(user.language, chatId)
+  );
+
+  const adminTargets = getAdminChatIds().filter((id) => id !== chatId);
+  if (adminTargets.length > 0 && isTelegramConfigured()) {
+    const uname =
+      user.username && user.username !== 'no_username' && user.username !== 'telegram_user'
+        ? ` (@${safeMdText(user.username)})`
+        : '';
+    const adminMsg = [
+      '🧾 *Telebirr SMS / Receipt Proof*',
+      '',
+      `👤 *${safeMdText(user.displayName)}*${uname}`,
+      `🆔 Chat ID: \`${chatId}\``,
+      '',
+      safeMdText(receiptText.slice(0, 900)),
+    ].join('\n');
+    await Promise.all(
+      adminTargets.map((targetAdminId) =>
+        sendTelegramMessage(targetAdminId, adminMsg).catch(() => {})
+      )
+    );
   }
 }
 
@@ -3558,6 +3626,12 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       return;
     }
     awaitingPhoneForForgotChats.delete(chatId);
+  }
+
+  // Forward Telebirr 127 SMS text or receipt link when user is in Buy Points mode
+  if (!isAdmin && awaitingPaymentProofChats.has(chatId) && !/^\d{4,30}$/.test(text.replace(/[\s-]+/g, ''))) {
+    await handlePaymentTextProofSubmission(chatId, user, text);
+    return;
   }
 
   // Check if text is a numeric OTP (4-8 digits, allowing pasted spaces like "123 456") — verify first, allow retries

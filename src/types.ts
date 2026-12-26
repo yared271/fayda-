@@ -75,6 +75,8 @@ export interface AdminStats {
   pdfsToday: number;
   pdfsWeek: number;
   pdfsMonth: number;
+  todayNewUsers?: number;
+  totalBalanceEtb?: number;
   todayDateKey: string;
   currentMonthKey: string;
 }
