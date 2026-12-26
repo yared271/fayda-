@@ -17,6 +17,7 @@ import {
   getOrCreateUser,
   getTelegramDownloadTotals,
   hashSecret,
+  hydrateStoreFromFirestore,
   isAdminChatId,
   loadStore,
   maskFan,
@@ -147,6 +148,8 @@ async function createApp(): Promise<void> {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
+
+  void hydrateStoreFromFirestore();
 
   if (isTelegramConfigured()) {
     await fetchBotIdentity();

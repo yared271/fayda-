@@ -1,0 +1,76 @@
+{
+  "entities": {
+    "BotStateMeta": {
+      "title": "Bot State Metadata",
+      "description": "Global bot settings, admin passcode hash, starter bonus claims, and cumulative download statistics.",
+      "type": "object",
+      "properties": {
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "BotUser": {
+      "title": "Bot User",
+      "description": "Registered Telegram bot user profile, point balance, language preference, and cumulative PDF download count.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "username": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 128 },
+        "language": { "type": "string", "enum": ["en", "am", "om"] },
+        "points": { "type": "number" },
+        "balanceEtb": { "type": "number" },
+        "downloadsUsed": { "type": "number" },
+        "pdfPriceEtb": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "points", "downloadsUsed", "updatedAt"]
+    },
+    "PdfRecord": {
+      "title": "PDF Download Record",
+      "description": "Individual Fayda PDF download metadata record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fanMasked": { "type": "string", "maxLength": 64 },
+        "fullName": { "type": "string", "maxLength": 200 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "fileSizeBytes": { "type": "number" },
+        "pointsDeducted": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chatId", "createdAt"]
+    },
+    "PointRequest": {
+      "title": "Point Request",
+      "description": "User top-up request and payment proof metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chatId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "status": { "type": "string", "enum": ["pending", "approved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "chatId", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/fayda_state/{docId}": {
+      "schema": { "$ref": "#/entities/BotStateMeta" },
+      "description": "Server-only bot settings and aggregate download counters."
+    },
+    "/fayda_users/{chatId}": {
+      "schema": { "$ref": "#/entities/BotUser" },
+      "description": "Server-only Telegram user records and balances."
+    },
+    "/fayda_pdfs/{pdfId}": {
+      "schema": { "$ref": "#/entities/PdfRecord" },
+      "description": "Server-only PDF download activity log."
+    },
+    "/fayda_point_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/PointRequest" },
+      "description": "Server-only point top-up requests and receipt references."
+    }
+  }
+}

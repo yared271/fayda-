@@ -1,0 +1,10 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // All reads and writes are performed exclusively by the authenticated backend server
+    // via Firebase Admin SDK (which bypasses client rules). Client access is strictly denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

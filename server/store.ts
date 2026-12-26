@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import {
+  loadSnapshotFromFirestore,
+  pushSinglePdfToFirestore,
+  scheduleFirestoreSync,
+} from './firestoreSync.ts';
 
 export type BotLanguage = 'en' | 'am' | 'om';
 
@@ -450,6 +455,23 @@ export function saveStore(state: StoreState, syncBonusLedger = false, syncDownlo
   if (syncDownloadTotals || totalsChanged || !fs.existsSync(DOWNLOAD_TOTALS_PATH)) {
     writeDownloadTotalsFile(state.historicalStats);
   }
+  scheduleFirestoreSync(() => cachedState || state);
+}
+
+export async function hydrateStoreFromFirestore(): Promise<void> {
+  const snapshot = await loadSnapshotFromFirestore();
+  if (!snapshot) {
+    return;
+  }
+  const hasRemoteData =
+    Boolean(snapshot.users && Object.keys(snapshot.users).length > 0) ||
+    Boolean(snapshot.pdfRecords && snapshot.pdfRecords.length > 0) ||
+    Boolean(snapshot.historicalStats && snapshot.historicalStats.totalDownloads > 0);
+  if (hasRemoteData) {
+    mergeRestoreStoreBackup(snapshot);
+  } else {
+    scheduleFirestoreSync(() => loadStore());
+  }
 }
 
 export function recordPdfDownload(state: StoreState, record: PdfRecord): void {
@@ -477,6 +499,7 @@ export function recordPdfDownload(state: StoreState, record: PdfRecord): void {
     state.historicalStats.totalDownloads = Math.max(state.historicalStats.totalDownloads + 1, sumUsers);
   }
   saveStore(state, false, true);
+  void pushSinglePdfToFirestore(record, user, state.historicalStats);
 }
 
 export function getTelegramDownloadTotals(state?: StoreState) {
