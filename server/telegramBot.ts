@@ -853,7 +853,10 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
         { text: lang === 'am' ? '➕ በID ጨምር' : '➕ Add User (ID)', callback_data: 'adm_adduser' },
         { text: lang === 'am' ? '💰 API ሂሳብ' : '💰 API Balance', callback_data: 'admin_balance' },
       ],
-      [{ text: lang === 'am' ? '🔄 አድስ (Refresh)' : '🔄 Refresh', callback_data: 'adm_home' }],
+      [
+        { text: lang === 'am' ? '💾 ባካፕ (Backup)' : '💾 Backup', callback_data: 'adm_backup' },
+        { text: lang === 'am' ? '🔄 አድስ (Refresh)' : '🔄 Refresh', callback_data: 'adm_home' },
+      ],
     ],
   };
 
@@ -2810,6 +2813,30 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
             : `📢 *Broadcast News to All Users*\n\nSend the announcement message (text or photo with caption) to deliver to all (${targetCount}) registered users.\nSend \`/cancel\` to cancel.`,
           getMainReplyKeyboard(user.language, chatId)
         );
+        return;
+      }
+
+      if (cbData === 'adm_backup') {
+        void telegramRequest('answerCallbackQuery', {
+          callback_query_id: cb.id,
+          text: user.language === 'am' ? 'ባካፕ በመላክ ላይ...' : 'Sending backup...',
+        }).catch(() => {});
+        try {
+          const backup = exportStoreBackup();
+          const totals = getTelegramDownloadTotals();
+          const stamp = toAddisDateKey() || new Date().toISOString().slice(0, 10);
+          const fileName = `fayda-backup-${stamp}.json`;
+          const caption =
+            user.language === 'am'
+              ? `💾 Fayda Bot ባካፕ (${stamp})\nጠቅላላ PDF: ${totals.totalAllTimePdfs} | ዛሬ: ${totals.pdfsToday}\nይህን ፋይል መልሰው ሲልኩ ዳታው አይጠፋም።`
+              : `💾 Fayda Bot Backup (${stamp})\nAll-Time PDFs: ${totals.totalAllTimePdfs} | Today: ${totals.pdfsToday}\nSend this file back to the bot anytime to merge-restore.`;
+          await sendTelegramJsonDocument(chatId, JSON.stringify(backup, null, 2), fileName, caption);
+        } catch (err) {
+          await sendTelegramMessage(
+            chatId,
+            `❌ Backup export failed: ${err instanceof Error ? err.message : 'Unexpected error.'}`
+          );
+        }
         return;
       }
 
