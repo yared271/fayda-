@@ -41,6 +41,24 @@ function readFirebaseConfig(): FirebaseAppletConfig | null {
   }
 }
 
+let adcGuardInstalled = false;
+
+function hasAdcEnvironment(): boolean {
+  const gacPath = process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim();
+  if (gacPath && fs.existsSync(gacPath)) {
+    return true;
+  }
+  if (process.env.RENDER) {
+    return false;
+  }
+  return Boolean(
+    process.env.K_SERVICE ||
+      process.env.CLOUD_RUN_JOB ||
+      process.env.FUNCTION_TARGET ||
+      process.env.GAE_ENV
+  );
+}
+
 function getDb(): Firestore | null {
   if (initAttempted) {
     return cachedDb;
@@ -49,6 +67,33 @@ function getDb(): Firestore | null {
   const config = readFirebaseConfig();
   if (!config?.projectId) {
     return null;
+  }
+  if (!hasAdcEnvironment()) {
+    firestoreAvailable = false;
+    if (!permissionWarned) {
+      permissionWarned = true;
+      console.info(
+        '[firestore] No Google Cloud ADC in this environment (e.g. Render). Running cleanly with local store + /backup.'
+      );
+    }
+    return null;
+  }
+  if (!adcGuardInstalled) {
+    adcGuardInstalled = true;
+    process.on('unhandledRejection', (reason) => {
+      const msg = reason instanceof Error ? reason.message : String(reason);
+      if (/Could not load the default credentials|NO_ADC_FOUND|MetadataLookupWarning/i.test(msg)) {
+        firestoreAvailable = false;
+        if (!permissionWarned) {
+          permissionWarned = true;
+          console.warn(
+            '[firestore] Background ADC lookup failed; disabling Firestore sync for this process and continuing with local store.'
+          );
+        }
+        return;
+      }
+      console.error('Unhandled promise rejection:', reason);
+    });
   }
   try {
     const app: App = getApps().length
