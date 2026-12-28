@@ -314,7 +314,7 @@ export async function createFaydaSession(fan: string): Promise<{
   const { baseUrl, apiKey } = requireConfiguredApi();
   const endpoint = new URL('/api/v1/otp', baseUrl).toString();
   const controller = new AbortController();
-  const timeoutMs = 15000;
+  const timeoutMs = 30000;
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = Date.now();
 
@@ -340,7 +340,7 @@ export async function createFaydaSession(fan: string): Promise<{
     const errMsg = err instanceof Error ? err.message : String(err);
     console.log(`[fayda-otp] Error (${errName}) after ${durationMs}ms: ${errMsg}`);
     if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
-      throw new Error('Fayda OTP server timed out after 15 seconds. Please try again.');
+      throw new Error('Fayda OTP server timed out after 30 seconds. Please try again.');
     }
     throw new Error(`Fayda OTP network error (${errName}): ${errMsg}`);
   } finally {
