@@ -80,6 +80,17 @@ interface AdminDashboardProps {
   onRestoreBackup?: (
     file: File
   ) => Promise<{ ok: boolean; error?: string; usersMerged?: number; pdfsMerged?: number; totalAllTimePdfs?: number }>;
+  onBulkSetPoints?: (
+    setPoints: number,
+    notifyUsers?: boolean
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    totalUsers?: number;
+    setPoints?: number;
+    notifiedCount?: number;
+  }>;
 }
 
 type AdminTab = 'home' | 'users' | 'news';
@@ -148,6 +159,7 @@ export default function AdminDashboard({
   onFetchProof,
   onExportBackup,
   onRestoreBackup,
+  onBulkSetPoints,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('home');
   const [query, setQuery] = useState('');
@@ -159,13 +171,17 @@ export default function AdminDashboard({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 2));
+  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 0));
   const [contactInput, setContactInput] = useState(settings?.adminContact ?? '');
 
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [newUserId, setNewUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
-  const [newUserPoints, setNewUserPoints] = useState('2');
+  const [newUserPoints, setNewUserPoints] = useState('0');
+
+  const [bulkPointsOpen, setBulkPointsOpen] = useState(false);
+  const [bulkPointsInput, setBulkPointsInput] = useState('0');
+  const [bulkNotifyUsers, setBulkNotifyUsers] = useState(false);
 
   const [newsText, setNewsText] = useState('');
 
@@ -250,7 +266,7 @@ export default function AdminDashboard({
         <div className="mt-6 grid grid-cols-3 gap-4 border-t border-slate-100 pt-6 text-center">
           <div>
             <p className="text-[11px] font-medium text-slate-400">Starter Bonus</p>
-            <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">2 pts</p>
+            <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">0 pts</p>
           </div>
           <div>
             <p className="text-[11px] font-medium text-slate-400">Admins</p>
@@ -390,7 +406,7 @@ export default function AdminDashboard({
         });
         setNewUserId('');
         setNewUserName('');
-        setNewUserPoints('2');
+        setNewUserPoints('0');
         setAddUserOpen(false);
       } else {
         setFeedback({ kind: 'err', text: res.error || 'Could not add user.' });
@@ -1104,16 +1120,32 @@ export default function AdminDashboard({
         {/* USERS TAB */}
         {activeTab === 'users' && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <h3 className="text-2xl font-bold tracking-tight text-slate-900">Users</h3>
-              <button
-                type="button"
-                onClick={() => setAddUserOpen(true)}
-                className="px-4 py-2.5 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-sm transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[44px]"
-              >
-                <Plus className="w-4 h-4" />
-                Add User
-              </button>
+              <div className="flex items-center gap-2">
+                {onBulkSetPoints && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkPointsInput('0');
+                      setBulkNotifyUsers(false);
+                      setBulkPointsOpen(true);
+                    }}
+                    className="px-3.5 py-2.5 text-sm font-semibold text-slate-700 bg-white hover:bg-slate-100 rounded-xl shadow-sm border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[44px]"
+                  >
+                    <Scale className="w-4 h-4 text-sky-600" />
+                    Set All Points
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setAddUserOpen(true)}
+                  className="px-4 py-2.5 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 rounded-xl shadow-sm transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[44px]"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add User
+                </button>
+              </div>
             </div>
 
             {/* Search Input */}
@@ -1751,6 +1783,118 @@ export default function AdminDashboard({
                   className="max-h-[65vh] w-auto rounded-xl object-contain"
                 />
               ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Bulk Set All Users Points Modal */}
+      {bulkPointsOpen && onBulkSetPoints && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setBulkPointsOpen(false)}
+        >
+          <div
+            className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Scale className="w-5 h-5 text-sky-600" />
+                <h4 className="text-lg font-bold text-slate-900">Set Points for All Users</h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBulkPointsOpen(false)}
+                className="p-2 rounded-xl hover:bg-slate-100 text-slate-500 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Updates all {regularUsers.length} regular user{regularUsers.length === 1 ? '' : 's'} at once (admins keep Unlimited). Use <span className="font-semibold text-slate-700">0</span> to clear free starter points or <span className="font-semibold text-slate-700">2</span> to grant 2 points to everyone.
+            </p>
+
+            <div className="grid grid-cols-4 gap-2">
+              {[0, 1, 2, 5].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setBulkPointsInput(String(preset))}
+                  className={`h-11 rounded-xl text-sm font-bold tabular-nums cursor-pointer transition-colors ${
+                    bulkPointsInput === String(preset)
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
+                  }`}
+                >
+                  {preset === 0 ? '0 (Clear)' : `${preset} pts`}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                Points per User (0 – 10000)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                value={bulkPointsInput}
+                onChange={(e) => setBulkPointsInput(e.target.value)}
+                className="w-full h-11 px-3.5 text-sm font-mono tabular-nums bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-sky-500"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bulkNotifyUsers}
+                onChange={(e) => setBulkNotifyUsers(e.target.checked)}
+                className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              Notify users on Telegram if points increase
+            </label>
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setBulkPointsOpen(false)}
+                className="flex-1 h-11 text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyKey === 'bulk-points'}
+                onClick={async () => {
+                  const target = Math.floor(Number(bulkPointsInput));
+                  if (!Number.isFinite(target) || target < 0 || target > 10000) {
+                    setFeedback({ kind: 'err', text: 'Enter a valid point amount between 0 and 10000.' });
+                    return;
+                  }
+                  setBusyKey('bulk-points');
+                  setFeedback(null);
+                  try {
+                    const res = await onBulkSetPoints(target, bulkNotifyUsers);
+                    if (res.ok) {
+                      setBulkPointsOpen(false);
+                      setFeedback({
+                        kind: 'ok',
+                        text: `Updated ${res.updatedCount ?? 0} of ${res.totalUsers ?? 0} users to ${res.setPoints ?? target} pts${res.notifiedCount ? ` (${res.notifiedCount} notified)` : ''}.`,
+                      });
+                    } else {
+                      setFeedback({ kind: 'err', text: res.error || 'Bulk update failed.' });
+                    }
+                  } finally {
+                    setBusyKey(null);
+                  }
+                }}
+                className="flex-1 h-11 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-xl cursor-pointer"
+              >
+                {busyKey === 'bulk-points' ? 'Updating...' : 'Apply to All'}
+              </button>
             </div>
           </div>
         </div>

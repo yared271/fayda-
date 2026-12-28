@@ -164,6 +164,49 @@ export default function App() {
     return { ok: true, notified: data.notified };
   };
 
+  const handleBulkSetPoints = async (
+    setPoints: number,
+    notifyUsers = false
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    totalUsers?: number;
+    setPoints?: number;
+    notifiedCount?: number;
+  }> => {
+    if (!adminToken) {
+      setAuthModalOpen(true);
+      return { ok: false, error: 'Admin sign-in required.' };
+    }
+    const res = await fetch('/api/admin/users/bulk-points', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ setPoints, notifyUsers }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      error?: string;
+      updatedCount?: number;
+      totalUsers?: number;
+      setPoints?: number;
+      notifiedCount?: number;
+    };
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not update user points.' };
+    }
+    await fetchAdminOverview();
+    return {
+      ok: true,
+      updatedCount: data.updatedCount,
+      totalUsers: data.totalUsers,
+      setPoints: data.setPoints,
+      notifiedCount: data.notifiedCount,
+    };
+  };
+
   const handleAddUser = async (payload: {
     chatId: string;
     points: number;
@@ -412,6 +455,7 @@ export default function App() {
               onFetchProof={handleFetchProof}
               onExportBackup={handleExportBackup}
               onRestoreBackup={handleRestoreBackup}
+              onBulkSetPoints={handleBulkSetPoints}
             />
           </>
         )}
@@ -538,6 +582,7 @@ export default function App() {
               onFetchProof={handleFetchProof}
               onExportBackup={handleExportBackup}
               onRestoreBackup={handleRestoreBackup}
+              onBulkSetPoints={handleBulkSetPoints}
             />
           )}
 

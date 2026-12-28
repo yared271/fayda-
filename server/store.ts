@@ -112,7 +112,11 @@ const STORE_PATH = path.resolve(DATA_DIR, 'bot-store.json');
 const BONUS_LEDGER_PATH = path.resolve(DATA_DIR, 'claimed-bonus-ids.json');
 const DOWNLOAD_TOTALS_PATH = path.resolve(DATA_DIR, 'download-totals.json');
 const DEFAULT_PDF_PRICE_ETB = 15;
-const DEFAULT_STARTER_POINTS = 2;
+const ENV_STARTER_POINTS = Number(process.env.STARTER_POINTS);
+const DEFAULT_STARTER_POINTS =
+  Number.isFinite(ENV_STARTER_POINTS) && ENV_STARTER_POINTS >= 0
+    ? Math.min(1000, Math.floor(ENV_STARTER_POINTS))
+    : 0;
 
 function ensureDirs(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -612,22 +616,34 @@ export function mergeRestoreStoreBackup(rawPayload: unknown): {
       if (!existing) {
         store.users[incoming.chatId] = incoming;
       } else {
-        // Keep highest cumulative download count and preserve newer profile/balance data
+        // Keep highest cumulative download count and preserve newer profile/balance data.
+        // If existing was auto-created after a restart with no downloads/verified FANs,
+        // always prefer the restored backup balance so a restart never wipes real balances.
+        const existingIsEmptyPlaceholder =
+          existing.downloadsUsed === 0 && existing.verifiedFans.length === 0;
         const incomingNewer = (incoming.updatedAt || '') > (existing.updatedAt || '');
         existing.downloadsUsed = Math.max(existing.downloadsUsed, incoming.downloadsUsed);
         existing.verifiedFans = Array.from(new Set([...existing.verifiedFans, ...incoming.verifiedFans]));
-        if (incomingNewer) {
+        if (incomingNewer || existingIsEmptyPlaceholder) {
           existing.displayName = incoming.displayName || existing.displayName;
           existing.username = incoming.username || existing.username;
           existing.language = incoming.language || existing.language;
           existing.points = incoming.points;
           existing.balanceEtb = incoming.balanceEtb;
           existing.lastFan = incoming.lastFan ?? existing.lastFan;
-          existing.updatedAt = incoming.updatedAt;
+          if (incomingNewer) {
+            existing.updatedAt = incoming.updatedAt;
+          }
         }
         if (incoming.createdAt && (!existing.createdAt || incoming.createdAt < existing.createdAt)) {
           existing.createdAt = incoming.createdAt;
         }
+      }
+      if (!store.claimedStarterBonusIds[incoming.chatId]) {
+        store.claimedStarterBonusIds[incoming.chatId] = {
+          claimedAt: incoming.createdAt || incoming.updatedAt || new Date().toISOString(),
+          pointsGranted: incoming.points,
+        };
       }
       usersMerged += 1;
     }
@@ -688,6 +704,12 @@ export function mergeRestoreStoreBackup(rawPayload: unknown): {
     }
     store.creditLogs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     if (store.creditLogs.length > 5000) store.creditLogs.length = 5000;
+  }
+
+  if (payload.settings && typeof payload.settings === 'object') {
+    if (!store.settings.adminContact && typeof payload.settings.adminContact === 'string') {
+      store.settings.adminContact = payload.settings.adminContact.trim().slice(0, 120);
+    }
   }
 
   store.historicalStats = mergeHistoricalStats(store.historicalStats, payload.historicalStats);
@@ -795,6 +817,53 @@ export function removeUserByAdmin(chatId: string): boolean {
   delete store.otpSessions[chatId];
   saveStore(store);
   return true;
+}
+
+export function setAllRegularUsersPoints(
+  targetPoints: number,
+  kind: CreditLog['kind'] = 'adjustment'
+): {
+  updatedCount: number;
+  totalUsers: number;
+  setPoints: number;
+  changedChatIds: Array<{ chatId: string; delta: number; language: BotLanguage; points: number }>;
+} {
+  const safeTarget = Math.max(0, Math.min(10000, Math.floor(targetPoints)));
+  const store = loadStore();
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+  let totalUsers = 0;
+  const changedChatIds: Array<{ chatId: string; delta: number; language: BotLanguage; points: number }> = [];
+
+  for (const user of Object.values(store.users)) {
+    if (user.chatId === 'web-console' || isAdminChatId(user.chatId)) {
+      continue;
+    }
+    totalUsers += 1;
+    const delta = safeTarget - user.points;
+    user.points = safeTarget;
+    user.balanceEtb = safeTarget * (user.pdfPriceEtb || DEFAULT_PDF_PRICE_ETB);
+    if (delta !== 0) {
+      user.updatedAt = now;
+      appendCreditLog(store, user.chatId, delta, delta > 0 && kind === 'adjustment' ? 'topup' : kind);
+      updatedCount += 1;
+      changedChatIds.push({
+        chatId: user.chatId,
+        delta,
+        language: user.language,
+        points: safeTarget,
+      });
+    }
+    if (!store.claimedStarterBonusIds[user.chatId]) {
+      store.claimedStarterBonusIds[user.chatId] = {
+        claimedAt: now,
+        pointsGranted: safeTarget,
+      };
+    }
+  }
+
+  saveStore(store, true);
+  return { updatedCount, totalUsers, setPoints: safeTarget, changedChatIds };
 }
 
 export function getOrCreateUser(

@@ -25,6 +25,7 @@ import {
   registerUserByAdmin,
   removeUserByAdmin,
   saveStore,
+  setAllRegularUsersPoints,
   toAddisDateKey,
   toAddisMonthKey,
   verifySecret,
@@ -36,6 +37,7 @@ import {
   fetchBotIdentity,
   fetchTelegramFileBuffer,
   formatAccountSummary,
+  formatPointsReceivedMessage,
   getTelegramRuntimeStatus,
   handleForgotFanByPhone,
   handleTelegramUpdate,
@@ -792,6 +794,42 @@ async function createApp(): Promise<void> {
     res.json(result);
   });
 
+  app.post('/api/admin/users/bulk-points', requireAdmin, async (req, res) => {
+    const rawTarget = Number(req.body?.setPoints);
+    if (!Number.isFinite(rawTarget) || rawTarget < 0 || rawTarget > 10000) {
+      res.status(400).json({ error: 'setPoints must be between 0 and 10000.' });
+      return;
+    }
+    const targetPoints = Math.floor(rawTarget);
+    const result = setAllRegularUsersPoints(targetPoints);
+    const notifyUsers = Boolean(req.body?.notifyUsers);
+    let notifiedCount = 0;
+
+    if (notifyUsers && isTelegramConfigured() && result.changedChatIds.length > 0) {
+      for (const entry of result.changedChatIds) {
+        if (entry.delta > 0 && /^-?\d{5,20}$/.test(entry.chatId)) {
+          try {
+            await sendTelegramMessage(
+              entry.chatId,
+              formatPointsReceivedMessage(entry.language, entry.delta, entry.points)
+            );
+            notifiedCount += 1;
+          } catch {
+            // Ignore unreachable Telegram users
+          }
+        }
+      }
+    }
+
+    res.json({
+      ok: true,
+      updatedCount: result.updatedCount,
+      totalUsers: result.totalUsers,
+      setPoints: result.setPoints,
+      notifiedCount,
+    });
+  });
+
   app.post('/api/admin/users/:chatId/points', requireAdmin, async (req, res) => {
     const chatId = req.params.chatId;
     if (!/^[a-zA-Z0-9_-]{3,40}$/.test(chatId)) {
@@ -842,9 +880,7 @@ async function createApp(): Promise<void> {
       try {
         await sendTelegramMessage(
           chatId,
-          user.language === 'am'
-            ? `🎉 *+${addedAmount} ፖይንት ተጨምሮልዎታል!*\nቀሪ ፖይንት: *${user.points}*\n\nለመቀጠል 16-አሃዝ FAN ቁጥርዎን ይላኩ።`
-            : `🎉 *+${addedAmount} point${addedAmount === 1 ? '' : 's'} added to your account!*\nNew balance: *${user.points} point${user.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN to continue.`
+          formatPointsReceivedMessage(user.language, addedAmount, user.points)
         );
         notified = true;
       } catch {
@@ -933,9 +969,7 @@ async function createApp(): Promise<void> {
         try {
           await sendTelegramMessage(
             request.chatId,
-            user.language === 'am'
-              ? `✅ *የፖይንት ጥያቄዎ ጸድቋል!*\n+${addPoints} ፖይንት ተጨምሯል · ቀሪ ፖይንት: *${user.points}*\n\nለመቀጠል 16-አሃዝ FAN ቁጥርዎን ይላኩ።`
-              : `✅ *Your points request was approved!*\n+${addPoints} point${addPoints === 1 ? '' : 's'} added · Balance: *${user.points} point${user.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN to continue.`
+            formatPointsReceivedMessage(user.language, addPoints, user.points)
           );
           notified = true;
         } catch {

@@ -29,6 +29,7 @@ import {
   registerUserByAdmin,
   removeUserByAdmin,
   saveStore,
+  setAllRegularUsersPoints,
   toAddisDateKey,
   toAddisMonthKey,
   type BotLanguage,
@@ -767,8 +768,9 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           divider,
           '• `/report` — ዕለታዊ / ሳምንታዊ / ወርሃዊ',
           '• `/backup` — የሁሉም ዳታ ባካፕ (Export JSON)',
+          '• `/setallpoints 0` — የሁሉንም ተጠቃሚ ፖይንት ማስተካከል',
           '• `/news መልእክት` — ለሁሉም መልእክት መላክ',
-          '• `/setstarter 2` · `/setcontact @admin`',
+          '• `/setstarter 0` · `/setcontact @admin`',
         ].join('\n')
       : [
           '🛠 *Admin Dashboard (Owner Only)*',
@@ -787,8 +789,9 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           divider,
           '• `/report` — Daily / Weekly / Monthly',
           '• `/backup` — Export full backup JSON',
+          '• `/setallpoints 0` — Set points for all users',
           '• `/news Message` — Broadcast to all users',
-          '• `/setstarter 2` · `/setcontact @admin`',
+          '• `/setstarter 0` · `/setcontact @admin`',
         ].join('\n');
 
   const botLink = cachedBotInfo?.username ? `https://t.me/${cachedBotInfo.username}` : '';
@@ -1499,6 +1502,43 @@ export async function broadcastNewsToUsers(options: {
   };
 }
 
+export function formatPointsReceivedMessage(
+  language: BotLanguage,
+  addedPoints: number,
+  newBalancePoints: number
+): string {
+  if (language === 'am') {
+    return [
+      '🎉 *ፖይንት ደርሶዎታል!*',
+      '',
+      `➕ ከአድሚን *${addedPoints}* ፖይንት አግኝተዋል።`,
+      `💰 አዲሱ ቀሪ ሂሳብዎ: *${newBalancePoints}* ፖይንት`,
+      '',
+      'አገልግሎታችንን ስለተጠቀሙ እናመሰግናለን!',
+    ].join('\n');
+  }
+  if (language === 'om') {
+    return [
+      '🎉 *Pooyintiin Isiniif Ergameera!*',
+      '',
+      `➕ Admin irraa pooyintii *${addedPoints}* argattaniittu.`,
+      `💰 Baalaansiin haaraan keessan: pooyintii *${newBalancePoints}*`,
+      '',
+      'Tajaajila keenya waan fayyadamtanif galatoomaa!',
+    ].join('\n');
+  }
+  const addedUnit = addedPoints === 1 ? 'point' : 'points';
+  const balUnit = newBalancePoints === 1 ? 'point' : 'points';
+  return [
+    '🎉 *Points Received!*',
+    '',
+    `➕ You received *${addedPoints}* ${addedUnit} from an admin.`,
+    `💰 Your new balance: *${newBalancePoints}* ${balUnit}`,
+    '',
+    'Thank you for using our service!',
+  ].join('\n');
+}
+
 async function applyAdminPointsChange(
   targetChatId: string,
   options: { deltaPoints?: number; setPoints?: number }
@@ -1529,9 +1569,7 @@ async function applyAdminPointsChange(
     try {
       await sendTelegramMessage(
         targetChatId,
-        targetUser.language === 'am'
-          ? `🎉 *+${delta} ፖይንት ተጨምሮልዎታል!*\nቀሪ ፖይንት: *${targetUser.points}*\n\nለመቀጠል 16-አሃዝ FAN ቁጥርዎን ይላኩ።`
-          : `🎉 *+${delta} point${delta === 1 ? '' : 's'} added to your account!*\nBalance: *${targetUser.points} point${targetUser.points === 1 ? '' : 's'}*\n\nSend your 16-digit FAN number to continue.`,
+        formatPointsReceivedMessage(targetUser.language, delta, targetUser.points),
         getMainReplyKeyboard(targetUser.language, targetChatId)
       );
       notified = true;
@@ -3398,10 +3436,33 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
+  if (isAdmin && (text === '/setallpoints' || text.startsWith('/setallpoints '))) {
+    const rawArg = text.split(/\s+/)[1];
+    const amount = rawArg !== undefined ? Math.floor(Number(rawArg)) : NaN;
+    if (!Number.isFinite(amount) || amount < 0 || amount > 10000) {
+      await sendTelegramMessage(
+        chatId,
+        user.language === 'am'
+          ? 'አጠቃቀም: `/setallpoints 0` (ሁሉንም 0 ለማድረግ) ወይም `/setallpoints 2` (ሁሉንም 2 ፖይንት ለማድረግ)።'
+          : 'Usage: `/setallpoints 0` (reset all to 0) or `/setallpoints 2` (set all users to 2 pts).',
+        getMainReplyKeyboard(user.language, chatId)
+      );
+      return;
+    }
+    const result = setAllRegularUsersPoints(amount);
+    const home = buildAdminHomePayload(user.language);
+    const msg =
+      user.language === 'am'
+        ? `✅ የሁሉም ተጠቃሚዎች (*${result.totalUsers}* ተጠቃሚዎች፣ የተቀየሩት *${result.updatedCount}*) ፖይንት ወደ *${result.setPoints} pts* ተስተካክሏል።\n\n${home.text}`
+        : `✅ Updated *${result.updatedCount}* of *${result.totalUsers}* users to *${result.setPoints} pts*.\n\n${home.text}`;
+    await sendTelegramMessage(chatId, msg, home.replyMarkup);
+    return;
+  }
+
   if (isAdmin && text.startsWith('/setstarter ')) {
     const val = Math.floor(Number(text.split(/\s+/)[1]));
     if (!Number.isFinite(val) || val < 0 || val > 1000) {
-      await sendTelegramMessage(chatId, 'Usage: `/setstarter 2` (0 to 1000)', getMainReplyKeyboard(user.language, chatId));
+      await sendTelegramMessage(chatId, 'Usage: `/setstarter 0` (0 to 1000)', getMainReplyKeyboard(user.language, chatId));
       return;
     }
     const store = loadStore();
