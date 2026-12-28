@@ -80,15 +80,18 @@ interface AdminDashboardProps {
   onRestoreBackup?: (
     file: File
   ) => Promise<{ ok: boolean; error?: string; usersMerged?: number; pdfsMerged?: number; totalAllTimePdfs?: number }>;
-  onBulkSetPoints?: (
-    setPoints: number,
-    notifyUsers?: boolean
-  ) => Promise<{
+  onBulkSetPoints?: (options: {
+    mode: 'add' | 'set';
+    points: number;
+    notifyUsers?: boolean;
+  }) => Promise<{
     ok: boolean;
     error?: string;
+    mode?: 'add' | 'set';
     updatedCount?: number;
     totalUsers?: number;
     setPoints?: number;
+    addedPoints?: number;
     notifiedCount?: number;
   }>;
 }
@@ -171,17 +174,18 @@ export default function AdminDashboard({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 0));
+  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 2));
   const [contactInput, setContactInput] = useState(settings?.adminContact ?? '');
 
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [newUserId, setNewUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
-  const [newUserPoints, setNewUserPoints] = useState('0');
+  const [newUserPoints, setNewUserPoints] = useState('2');
 
   const [bulkPointsOpen, setBulkPointsOpen] = useState(false);
-  const [bulkPointsInput, setBulkPointsInput] = useState('0');
-  const [bulkNotifyUsers, setBulkNotifyUsers] = useState(false);
+  const [bulkMode, setBulkMode] = useState<'add' | 'set'>('add');
+  const [bulkPointsInput, setBulkPointsInput] = useState('2');
+  const [bulkNotifyUsers, setBulkNotifyUsers] = useState(true);
 
   const [newsText, setNewsText] = useState('');
 
@@ -266,7 +270,7 @@ export default function AdminDashboard({
         <div className="mt-6 grid grid-cols-3 gap-4 border-t border-slate-100 pt-6 text-center">
           <div>
             <p className="text-[11px] font-medium text-slate-400">Starter Bonus</p>
-            <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">0 pts</p>
+            <p className="text-sm font-bold text-slate-900 mt-0.5 tabular-nums">2 pts</p>
           </div>
           <div>
             <p className="text-[11px] font-medium text-slate-400">Admins</p>
@@ -406,7 +410,7 @@ export default function AdminDashboard({
         });
         setNewUserId('');
         setNewUserName('');
-        setNewUserPoints('0');
+        setNewUserPoints('2');
         setAddUserOpen(false);
       } else {
         setFeedback({ kind: 'err', text: res.error || 'Could not add user.' });
@@ -1127,14 +1131,15 @@ export default function AdminDashboard({
                   <button
                     type="button"
                     onClick={() => {
-                      setBulkPointsInput('0');
-                      setBulkNotifyUsers(false);
+                      setBulkMode('add');
+                      setBulkPointsInput('2');
+                      setBulkNotifyUsers(true);
                       setBulkPointsOpen(true);
                     }}
                     className="px-3.5 py-2.5 text-sm font-semibold text-slate-700 bg-white hover:bg-slate-100 rounded-xl shadow-sm border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap min-h-[44px]"
                   >
                     <Scale className="w-4 h-4 text-sky-600" />
-                    Set All Points
+                    All Users Points
                   </button>
                 )}
                 <button
@@ -1787,7 +1792,7 @@ export default function AdminDashboard({
           </div>
         </div>
       )}
-      {/* Bulk Set All Users Points Modal */}
+      {/* Bulk Add / Set All Users Points Modal */}
       {bulkPointsOpen && onBulkSetPoints && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -1800,7 +1805,7 @@ export default function AdminDashboard({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <Scale className="w-5 h-5 text-sky-600" />
-                <h4 className="text-lg font-bold text-slate-900">Set Points for All Users</h4>
+                <h4 className="text-lg font-bold text-slate-900">All Users Points</h4>
               </div>
               <button
                 type="button"
@@ -1812,12 +1817,38 @@ export default function AdminDashboard({
               </button>
             </div>
 
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkMode('add');
+                  if (bulkPointsInput === '0') setBulkPointsInput('2');
+                }}
+                className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  bulkMode === 'add' ? 'bg-white text-sky-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                + Add to All Balances
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkMode('set')}
+                className={`py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                  bulkMode === 'set' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Set Exact for All
+              </button>
+            </div>
+
             <p className="text-xs text-slate-500 leading-relaxed">
-              Updates all {regularUsers.length} regular user{regularUsers.length === 1 ? '' : 's'} at once (admins keep Unlimited). Use <span className="font-semibold text-slate-700">0</span> to clear free starter points or <span className="font-semibold text-slate-700">2</span> to grant 2 points to everyone.
+              {bulkMode === 'add'
+                ? `Adds points on top of existing balances for all ${regularUsers.length} regular user${regularUsers.length === 1 ? '' : 's'} (admins keep Unlimited).`
+                : `Sets every regular user's balance (${regularUsers.length} user${regularUsers.length === 1 ? '' : 's'}) to the exact number below.`}
             </p>
 
             <div className="grid grid-cols-4 gap-2">
-              {[0, 1, 2, 5].map((preset) => (
+              {(bulkMode === 'add' ? [1, 2, 5, 10] : [0, 1, 2, 5]).map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -1828,18 +1859,18 @@ export default function AdminDashboard({
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
                   }`}
                 >
-                  {preset === 0 ? '0 (Clear)' : `${preset} pts`}
+                  {bulkMode === 'add' ? `+${preset}` : preset === 0 ? '0 (Clear)' : `${preset} pts`}
                 </button>
               ))}
             </div>
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Points per User (0 – 10000)
+                {bulkMode === 'add' ? 'Points to Add (1 – 10000)' : 'Exact Points per User (0 – 10000)'}
               </label>
               <input
                 type="number"
-                min={0}
+                min={bulkMode === 'add' ? 1 : 0}
                 max={10000}
                 value={bulkPointsInput}
                 onChange={(e) => setBulkPointsInput(e.target.value)}
@@ -1854,7 +1885,7 @@ export default function AdminDashboard({
                 onChange={(e) => setBulkNotifyUsers(e.target.checked)}
                 className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
               />
-              Notify users on Telegram if points increase
+              Notify users on Telegram when points increase
             </label>
 
             <div className="flex items-center gap-2 pt-1">
@@ -1870,19 +1901,27 @@ export default function AdminDashboard({
                 disabled={busyKey === 'bulk-points'}
                 onClick={async () => {
                   const target = Math.floor(Number(bulkPointsInput));
-                  if (!Number.isFinite(target) || target < 0 || target > 10000) {
-                    setFeedback({ kind: 'err', text: 'Enter a valid point amount between 0 and 10000.' });
+                  const minVal = bulkMode === 'add' ? 1 : 0;
+                  if (!Number.isFinite(target) || target < minVal || target > 10000) {
+                    setFeedback({ kind: 'err', text: `Enter a valid point amount between ${minVal} and 10000.` });
                     return;
                   }
                   setBusyKey('bulk-points');
                   setFeedback(null);
                   try {
-                    const res = await onBulkSetPoints(target, bulkNotifyUsers);
+                    const res = await onBulkSetPoints({
+                      mode: bulkMode,
+                      points: target,
+                      notifyUsers: bulkNotifyUsers,
+                    });
                     if (res.ok) {
                       setBulkPointsOpen(false);
                       setFeedback({
                         kind: 'ok',
-                        text: `Updated ${res.updatedCount ?? 0} of ${res.totalUsers ?? 0} users to ${res.setPoints ?? target} pts${res.notifiedCount ? ` (${res.notifiedCount} notified)` : ''}.`,
+                        text:
+                          bulkMode === 'add'
+                            ? `Added +${res.addedPoints ?? target} pts to ${res.updatedCount ?? 0} users${res.notifiedCount ? ` (${res.notifiedCount} notified)` : ''}.`
+                            : `Updated ${res.updatedCount ?? 0} of ${res.totalUsers ?? 0} users to ${res.setPoints ?? target} pts${res.notifiedCount ? ` (${res.notifiedCount} notified)` : ''}.`,
                       });
                     } else {
                       setFeedback({ kind: 'err', text: res.error || 'Bulk update failed.' });
@@ -1893,7 +1932,7 @@ export default function AdminDashboard({
                 }}
                 className="flex-1 h-11 text-sm font-semibold text-white bg-sky-600 hover:bg-sky-700 disabled:opacity-50 rounded-xl cursor-pointer"
               >
-                {busyKey === 'bulk-points' ? 'Updating...' : 'Apply to All'}
+                {busyKey === 'bulk-points' ? 'Updating...' : bulkMode === 'add' ? 'Add to All' : 'Apply to All'}
               </button>
             </div>
           </div>

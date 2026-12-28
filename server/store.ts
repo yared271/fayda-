@@ -116,7 +116,7 @@ const ENV_STARTER_POINTS = Number(process.env.STARTER_POINTS);
 const DEFAULT_STARTER_POINTS =
   Number.isFinite(ENV_STARTER_POINTS) && ENV_STARTER_POINTS >= 0
     ? Math.min(1000, Math.floor(ENV_STARTER_POINTS))
-    : 0;
+    : 2;
 
 function ensureDirs(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -710,6 +710,14 @@ export function mergeRestoreStoreBackup(rawPayload: unknown): {
     if (!store.settings.adminContact && typeof payload.settings.adminContact === 'string') {
       store.settings.adminContact = payload.settings.adminContact.trim().slice(0, 120);
     }
+    if (
+      typeof payload.settings.starterPoints === 'number' &&
+      Number.isFinite(payload.settings.starterPoints) &&
+      payload.settings.starterPoints > 0 &&
+      store.settings.starterPoints === 0
+    ) {
+      store.settings.starterPoints = Math.min(1000, Math.floor(payload.settings.starterPoints));
+    }
   }
 
   store.historicalStats = mergeHistoricalStats(store.historicalStats, payload.historicalStats);
@@ -864,6 +872,50 @@ export function setAllRegularUsersPoints(
 
   saveStore(store, true);
   return { updatedCount, totalUsers, setPoints: safeTarget, changedChatIds };
+}
+
+export function addAllRegularUsersPoints(
+  deltaPoints: number,
+  kind: CreditLog['kind'] = 'topup'
+): {
+  updatedCount: number;
+  totalUsers: number;
+  addedPoints: number;
+  changedChatIds: Array<{ chatId: string; delta: number; language: BotLanguage; points: number }>;
+} {
+  const safeDelta = Math.max(1, Math.min(10000, Math.floor(deltaPoints)));
+  const store = loadStore();
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+  let totalUsers = 0;
+  const changedChatIds: Array<{ chatId: string; delta: number; language: BotLanguage; points: number }> = [];
+
+  for (const user of Object.values(store.users)) {
+    if (user.chatId === 'web-console' || isAdminChatId(user.chatId)) {
+      continue;
+    }
+    totalUsers += 1;
+    user.points = Math.min(100000, user.points + safeDelta);
+    user.balanceEtb = user.points * (user.pdfPriceEtb || DEFAULT_PDF_PRICE_ETB);
+    user.updatedAt = now;
+    appendCreditLog(store, user.chatId, safeDelta, kind);
+    updatedCount += 1;
+    changedChatIds.push({
+      chatId: user.chatId,
+      delta: safeDelta,
+      language: user.language,
+      points: user.points,
+    });
+    if (!store.claimedStarterBonusIds[user.chatId]) {
+      store.claimedStarterBonusIds[user.chatId] = {
+        claimedAt: now,
+        pointsGranted: safeDelta,
+      };
+    }
+  }
+
+  saveStore(store, true);
+  return { updatedCount, totalUsers, addedPoints: safeDelta, changedChatIds };
 }
 
 export function getOrCreateUser(

@@ -13,6 +13,7 @@ import {
 } from './faydaAdapter.ts';
 import {
   PROOFS_DIR,
+  addAllRegularUsersPoints,
   appendCreditLog,
   createPointRequest,
   exportStoreBackup,
@@ -768,9 +769,9 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           divider,
           '• `/report` — ዕለታዊ / ሳምንታዊ / ወርሃዊ',
           '• `/backup` — የሁሉም ዳታ ባካፕ (Export JSON)',
-          '• `/setallpoints 0` — የሁሉንም ተጠቃሚ ፖይንት ማስተካከል',
+          '• `/addallpoints 2` · `/setallpoints 2` — ለሁሉም ፖይንት መጨመር',
           '• `/news መልእክት` — ለሁሉም መልእክት መላክ',
-          '• `/setstarter 0` · `/setcontact @admin`',
+          '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n')
       : [
           '🛠 *Admin Dashboard (Owner Only)*',
@@ -789,9 +790,9 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           divider,
           '• `/report` — Daily / Weekly / Monthly',
           '• `/backup` — Export full backup JSON',
-          '• `/setallpoints 0` — Set points for all users',
+          '• `/addallpoints 2` · `/setallpoints 2` — Bulk user points',
           '• `/news Message` — Broadcast to all users',
-          '• `/setstarter 0` · `/setcontact @admin`',
+          '• `/setstarter 2` · `/setcontact @admin`',
         ].join('\n');
 
   const botLink = cachedBotInfo?.username ? `https://t.me/${cachedBotInfo.username}` : '';
@@ -3436,6 +3437,29 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
+  if (isAdmin && (text === '/addallpoints' || text.startsWith('/addallpoints '))) {
+    const rawArg = text.split(/\s+/)[1];
+    const amount = rawArg !== undefined ? Math.floor(Number(rawArg)) : NaN;
+    if (!Number.isFinite(amount) || amount < 1 || amount > 10000) {
+      await sendTelegramMessage(
+        chatId,
+        user.language === 'am'
+          ? 'አጠቃቀም: `/addallpoints 2` (ለሁሉም ነባር ተጠቃሚዎች +2 ፖይንት ለመጨመር)።'
+          : 'Usage: `/addallpoints 2` (add +2 points to every existing user).',
+        getMainReplyKeyboard(user.language, chatId)
+      );
+      return;
+    }
+    const result = addAllRegularUsersPoints(amount);
+    const home = buildAdminHomePayload(user.language);
+    const msg =
+      user.language === 'am'
+        ? `✅ ለሁሉም (*${result.updatedCount}* ተጠቃሚዎች) *+${result.addedPoints} ፖይንት* ተጨምሯል።\n\n${home.text}`
+        : `✅ Added *+${result.addedPoints} pts* to *${result.updatedCount}* existing users.\n\n${home.text}`;
+    await sendTelegramMessage(chatId, msg, home.replyMarkup);
+    return;
+  }
+
   if (isAdmin && (text === '/setallpoints' || text.startsWith('/setallpoints '))) {
     const rawArg = text.split(/\s+/)[1];
     const amount = rawArg !== undefined ? Math.floor(Number(rawArg)) : NaN;
@@ -3443,8 +3467,8 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
       await sendTelegramMessage(
         chatId,
         user.language === 'am'
-          ? 'አጠቃቀም: `/setallpoints 0` (ሁሉንም 0 ለማድረግ) ወይም `/setallpoints 2` (ሁሉንም 2 ፖይንት ለማድረግ)።'
-          : 'Usage: `/setallpoints 0` (reset all to 0) or `/setallpoints 2` (set all users to 2 pts).',
+          ? 'አጠቃቀም: `/setallpoints 2` (የሁሉንም 2 ፖይንት ለማድረግ) ወይም `/setallpoints 0` (ሁሉንም 0 ለማድረግ)።'
+          : 'Usage: `/setallpoints 2` (set all users to 2 pts) or `/setallpoints 0` (reset all to 0).',
         getMainReplyKeyboard(user.language, chatId)
       );
       return;
@@ -3462,7 +3486,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
   if (isAdmin && text.startsWith('/setstarter ')) {
     const val = Math.floor(Number(text.split(/\s+/)[1]));
     if (!Number.isFinite(val) || val < 0 || val > 1000) {
-      await sendTelegramMessage(chatId, 'Usage: `/setstarter 0` (0 to 1000)', getMainReplyKeyboard(user.language, chatId));
+      await sendTelegramMessage(chatId, 'Usage: `/setstarter 2` (0 to 1000)', getMainReplyKeyboard(user.language, chatId));
       return;
     }
     const store = loadStore();

@@ -164,15 +164,18 @@ export default function App() {
     return { ok: true, notified: data.notified };
   };
 
-  const handleBulkSetPoints = async (
-    setPoints: number,
-    notifyUsers = false
-  ): Promise<{
+  const handleBulkSetPoints = async (options: {
+    mode: 'add' | 'set';
+    points: number;
+    notifyUsers?: boolean;
+  }): Promise<{
     ok: boolean;
     error?: string;
+    mode?: 'add' | 'set';
     updatedCount?: number;
     totalUsers?: number;
     setPoints?: number;
+    addedPoints?: number;
     notifiedCount?: number;
   }> => {
     if (!adminToken) {
@@ -185,13 +188,15 @@ export default function App() {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${adminToken}`,
       },
-      body: JSON.stringify({ setPoints, notifyUsers }),
+      body: JSON.stringify(options),
     });
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
+      mode?: 'add' | 'set';
       updatedCount?: number;
       totalUsers?: number;
       setPoints?: number;
+      addedPoints?: number;
       notifiedCount?: number;
     };
     if (!res.ok) {
@@ -200,9 +205,11 @@ export default function App() {
     await fetchAdminOverview();
     return {
       ok: true,
+      mode: data.mode,
       updatedCount: data.updatedCount,
       totalUsers: data.totalUsers,
       setPoints: data.setPoints,
+      addedPoints: data.addedPoints,
       notifiedCount: data.notifiedCount,
     };
   };

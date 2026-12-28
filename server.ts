@@ -9,6 +9,7 @@ import { fetchFaydaApiBalance, getFaydaConfigStatus } from './server/faydaAdapte
 import {
   PDF_DIR,
   PROOFS_DIR,
+  addAllRegularUsersPoints,
   appendCreditLog,
   createPointRequest,
   exportStoreBackup,
@@ -795,16 +796,49 @@ async function createApp(): Promise<void> {
   });
 
   app.post('/api/admin/users/bulk-points', requireAdmin, async (req, res) => {
-    const rawTarget = Number(req.body?.setPoints);
-    if (!Number.isFinite(rawTarget) || rawTarget < 0 || rawTarget > 10000) {
-      res.status(400).json({ error: 'setPoints must be between 0 and 10000.' });
+    const mode = req.body?.mode === 'add' ? 'add' : 'set';
+    const rawAmount =
+      mode === 'add'
+        ? Number(req.body?.addPoints ?? req.body?.points)
+        : Number(req.body?.setPoints ?? req.body?.points);
+    const minVal = mode === 'add' ? 1 : 0;
+    if (!Number.isFinite(rawAmount) || rawAmount < minVal || rawAmount > 10000) {
+      res.status(400).json({ error: `Points must be between ${minVal} and 10000.` });
       return;
     }
-    const targetPoints = Math.floor(rawTarget);
-    const result = setAllRegularUsersPoints(targetPoints);
+    const cleanAmount = Math.floor(rawAmount);
     const notifyUsers = Boolean(req.body?.notifyUsers);
     let notifiedCount = 0;
 
+    if (mode === 'add') {
+      const result = addAllRegularUsersPoints(cleanAmount);
+      if (notifyUsers && isTelegramConfigured() && result.changedChatIds.length > 0) {
+        for (const entry of result.changedChatIds) {
+          if (entry.delta > 0 && /^-?\d{5,20}$/.test(entry.chatId)) {
+            try {
+              await sendTelegramMessage(
+                entry.chatId,
+                formatPointsReceivedMessage(entry.language, entry.delta, entry.points)
+              );
+              notifiedCount += 1;
+            } catch {
+              // Ignore unreachable Telegram users
+            }
+          }
+        }
+      }
+      res.json({
+        ok: true,
+        mode: 'add',
+        updatedCount: result.updatedCount,
+        totalUsers: result.totalUsers,
+        addedPoints: result.addedPoints,
+        notifiedCount,
+      });
+      return;
+    }
+
+    const result = setAllRegularUsersPoints(cleanAmount);
     if (notifyUsers && isTelegramConfigured() && result.changedChatIds.length > 0) {
       for (const entry of result.changedChatIds) {
         if (entry.delta > 0 && /^-?\d{5,20}$/.test(entry.chatId)) {
@@ -823,6 +857,7 @@ async function createApp(): Promise<void> {
 
     res.json({
       ok: true,
+      mode: 'set',
       updatedCount: result.updatedCount,
       totalUsers: result.totalUsers,
       setPoints: result.setPoints,
