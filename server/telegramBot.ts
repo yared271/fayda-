@@ -2226,6 +2226,7 @@ export async function initiateFanOtpFlow(
   maskedMobile?: string;
 }> {
   const user = getOrCreateUser(chatId, meta);
+  console.log(`[otp] OTP request arrived from chatId=${chatId} fan=${maskFan(fanInput)}`);
   const validation = validateFanOrFin(fanInput);
   if (!validation.valid) {
     return {
@@ -2325,7 +2326,9 @@ export async function initiateFanOtpFlow(
     };
   } catch (err) {
     recentFanCooldown.delete(lockKey);
+    const errName = err instanceof Error ? err.name : 'UnknownError';
     const msg = err instanceof Error ? err.message : 'Failed to request OTP from Fayda API.';
+    console.log(`[otp] Failed for chatId=${chatId} (${errName}): ${msg}`);
     return {
       ok: false,
       hasPendingOtp: false,
@@ -2574,6 +2577,23 @@ async function runFanOtpRequest(
       return;
     }
     await sendTelegramMessage(chatId, result.messages[0], inlineKeyboard || getMainReplyKeyboard(lang, chatId));
+  } catch (err) {
+    finished = true;
+    clearInterval(typingInterval);
+    const errName = err instanceof Error ? err.name : 'UnknownError';
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.log(`[otp] Dispatch error for chatId=${chatId} (${errName}): ${errMsg}`);
+    const fallbackText =
+      lang === 'am'
+        ? `❌ OTP መላክ አልተቻለም (${errName}): እባክዎ ትንሽ ቆይተው እንደገና ይሞክሩ።`
+        : `❌ Failed to send OTP (${errName}): Please try again in a moment.`;
+    if (statusMsgId) {
+      await editTelegramMessageText(chatId, statusMsgId, fallbackText).catch(() =>
+        sendTelegramMessage(chatId, fallbackText, getMainReplyKeyboard(lang, chatId)).catch(() => {})
+      );
+    } else {
+      await sendTelegramMessage(chatId, fallbackText, getMainReplyKeyboard(lang, chatId)).catch(() => {});
+    }
   } finally {
     finished = true;
     clearInterval(typingInterval);
@@ -3896,6 +3916,36 @@ async function pollLoop(): Promise<void> {
     pollingTimer = setTimeout(() => {
       void pollLoop();
     }, 0);
+  }
+}
+
+export async function configureTelegramWebhook(
+  webhookUrl: string,
+  secretToken?: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isTelegramConfigured()) {
+    return { ok: false, error: 'TELEGRAM_BOT_TOKEN is not configured.' };
+  }
+  stopTelegramPolling();
+  await fetchBotIdentity();
+  try {
+    const payload: Record<string, unknown> = {
+      url: webhookUrl,
+      allowed_updates: ['message', 'callback_query'],
+      drop_pending_updates: false,
+    };
+    if (secretToken && secretToken.trim()) {
+      payload.secret_token = secretToken.trim();
+    }
+    await telegramRequest('setWebhook', payload);
+    lastPollingError = null;
+    console.info(`[telegram] Webhook configured: ${webhookUrl}`);
+    return { ok: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'setWebhook failed';
+    lastPollingError = msg;
+    console.warn(`[telegram] Failed to set webhook (${webhookUrl}):`, msg);
+    return { ok: false, error: msg };
   }
 }
 

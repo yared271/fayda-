@@ -32,6 +32,7 @@ import {
 import {
   addOrRegisterUserAndNotify,
   broadcastNewsToUsers,
+  configureTelegramWebhook,
   fetchBotIdentity,
   fetchTelegramFileBuffer,
   formatAccountSummary,
@@ -153,7 +154,32 @@ async function createApp(): Promise<void> {
 
   if (isTelegramConfigured()) {
     await fetchBotIdentity();
-    void startTelegramPolling();
+    const publicBaseUrl = [
+      process.env.PUBLIC_APP_URL,
+      process.env.RENDER_EXTERNAL_URL,
+    ]
+      .map((v) => (v || '').trim().replace(/\/+$/, ''))
+      .find((u) => u.startsWith('https://') && !/^https:\/\/ais-(?:dev|pre)-/i.test(u));
+
+    const isAiStudioPreview =
+      Boolean(process.env.K_SERVICE) ||
+      /^https:\/\/ais-(?:dev|pre)-/i.test((process.env.APP_URL || '').trim());
+
+    if (publicBaseUrl && process.env.TELEGRAM_FORCE_POLLING !== 'true') {
+      const hookResult = await configureTelegramWebhook(
+        `${publicBaseUrl}/api/telegram/webhook`,
+        process.env.TELEGRAM_WEBHOOK_SECRET
+      );
+      if (!hookResult.ok) {
+        void startTelegramPolling();
+      }
+    } else if (isAiStudioPreview && process.env.ENABLE_DEV_POLLING !== 'true') {
+      console.info(
+        '[telegram] AI Studio preview detected: skipping auto-polling so your live Render bot is not interrupted.'
+      );
+    } else {
+      void startTelegramPolling();
+    }
   }
 
   // Public status (booleans & safe origin only, never exposes API keys or tokens)
@@ -500,13 +526,19 @@ async function createApp(): Promise<void> {
         return;
       }
     }
-    try {
-      const update = req.body as TelegramUpdate;
-      await handleTelegramUpdate(update);
-      res.json({ ok: true });
-    } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Webhook handling failed.' });
-    }
+    // Acknowledge immediately so slow Fayda API calls never trigger Telegram duplicate retries
+    const update = req.body as TelegramUpdate;
+    const incomingChatId =
+      update?.message?.chat?.id ??
+      update?.callback_query?.message?.chat?.id ??
+      update?.callback_query?.from?.id ??
+      'unknown';
+    const updateKind = update?.callback_query ? 'callback_query' : update?.message ? 'message' : 'other';
+    console.log(`[telegram] Webhook received: kind=${updateKind} chatId=${String(incomingChatId)}`);
+    res.json({ ok: true });
+    void handleTelegramUpdate(update).catch((err) => {
+      console.warn('[telegram] Webhook update error:', err instanceof Error ? err.message : String(err));
+    });
   });
 
   // Admin-protected management endpoints

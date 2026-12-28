@@ -313,6 +313,12 @@ export async function createFaydaSession(fan: string): Promise<{
 }> {
   const { baseUrl, apiKey } = requireConfiguredApi();
   const endpoint = new URL('/api/v1/otp', baseUrl).toString();
+  const controller = new AbortController();
+  const timeoutMs = 15000;
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+
+  console.log(`[fayda-otp] Calling POST ${endpoint}`);
 
   let res: Response;
   try {
@@ -325,13 +331,20 @@ export async function createFaydaSession(fan: string): Promise<{
         Connection: 'keep-alive',
       },
       body: JSON.stringify({ fan }),
-      signal: AbortSignal.timeout(25000),
+      signal: controller.signal,
     });
+    console.log(`[fayda-otp] Response HTTP ${res.status} in ${Date.now() - startedAt}ms`);
   } catch (err) {
-    if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
-      throw new Error('Fayda OTP server took too long to respond (25s timeout). Please try again.');
+    const durationMs = Date.now() - startedAt;
+    const errName = err instanceof Error ? err.name : 'UnknownError';
+    const errMsg = err instanceof Error ? err.message : String(err);
+    console.log(`[fayda-otp] Error (${errName}) after ${durationMs}ms: ${errMsg}`);
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
+      throw new Error('Fayda OTP server timed out after 15 seconds. Please try again.');
     }
-    throw err;
+    throw new Error(`Fayda OTP network error (${errName}): ${errMsg}`);
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (!res.ok) {
