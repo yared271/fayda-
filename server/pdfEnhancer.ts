@@ -26,6 +26,14 @@ export interface PdfEnhanceResult {
   finBolded: boolean;
   extractedFin: string | null;
   finSource: 'pdf_label' | 'pdf_text' | null;
+  diagnostics?: {
+    pageCount: number;
+    imageStreams: number;
+    pdfLibTextStreams: number;
+    boldedTokens: string[];
+    extraStreamTokenLists: string[][];
+    unhandledFilters: string[];
+  };
 }
 
 function defaultState(): GraphicsTextState {
@@ -571,11 +579,26 @@ export async function enhancePdfFanAndFinBold(
       tokens: string[];
     }> = [];
 
+    let imageStreams = 0;
+    const unhandledFilters = new Set<string>();
     const seen = new Set<PDFRawStream>();
     const considerStream = (stream: PDFRawStream) => {
       if (seen.has(stream)) return;
       seen.add(stream);
-      if (!isContentCandidateStream(stream)) return;
+      const subtype = stream.dict.get(PDFName.of('Subtype'));
+      if (subtype instanceof PDFName && subtype.asString() === '/Image') {
+        imageStreams += 1;
+        return;
+      }
+      if (!isContentCandidateStream(stream)) {
+        const filterObj = stream.dict.get(PDFName.of('Filter'));
+        const typeObj = stream.dict.get(PDFName.of('Type'));
+        const typeStr = typeObj instanceof PDFName ? typeObj.asString() : '';
+        if (filterObj && typeStr !== '/ObjStm' && typeStr !== '/XRef' && typeStr !== '/Metadata' && !stream.dict.get(PDFName.of('Length1'))) {
+          unhandledFilters.add(filterObj.toString());
+        }
+        return;
+      }
       const inflated = inflateRawStream(stream);
       if (!inflated) return;
       const { text, isFlate } = inflated;
@@ -618,6 +641,7 @@ export async function enhancePdfFanAndFinBold(
     let boldedCount = 0;
     let fanBolded = false;
     let finBolded = false;
+    const boldedTokens: string[] = [];
 
     for (const entry of decodedStreams) {
       const joinedStream = entry.tokens.join(' ');
@@ -739,6 +763,7 @@ export async function enhancePdfFanAndFinBold(
           boldedCount += 1;
           if (match.isFan) fanBolded = true;
           if (match.isFin) finBolded = true;
+          boldedTokens.push(decoded.replace(/\s+/g, ' ').trim());
         }
       }
 
@@ -747,6 +772,15 @@ export async function enhancePdfFanAndFinBold(
         replaceRawStreamContents(entry.stream, outParts.join(''), entry.isFlate);
       }
     }
+
+    const diagnostics = {
+      pageCount: doc.getPageCount(),
+      imageStreams,
+      pdfLibTextStreams: decodedStreams.length,
+      boldedTokens,
+      extraStreamTokenLists: decodedStreams.map((s) => s.tokens),
+      unhandledFilters: Array.from(unhandledFilters),
+    };
 
     if (boldedCount === 0) {
       return {
@@ -757,6 +791,7 @@ export async function enhancePdfFanAndFinBold(
         finBolded: false,
         extractedFin: resolvedFin,
         finSource,
+        diagnostics,
       };
     }
 
@@ -769,6 +804,7 @@ export async function enhancePdfFanAndFinBold(
       finBolded,
       extractedFin: resolvedFin,
       finSource,
+      diagnostics,
     };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);

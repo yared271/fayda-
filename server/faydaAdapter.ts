@@ -857,6 +857,45 @@ function maskFinForLog(fin: string): string {
   return `${digits.slice(0, 4)} •••• ${digits.slice(-4)}`;
 }
 
+function sanitizeHeadersForLog(headers: Headers): Record<string, string> {
+  const safe: Record<string, string> = {};
+  headers.forEach((value, key) => {
+    if (/authorization|cookie|token|api[-_]?key|secret/i.test(key)) {
+      safe[key] = '[REDACTED]';
+    } else {
+      safe[key] = value.length > 240 ? `${value.slice(0, 240)}...` : value;
+    }
+  });
+  return safe;
+}
+
+function maskDigitsInSnippet(input: string): string {
+  const maskRun = (raw: string): string => {
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 6) return raw;
+    let keepStart = 2;
+    let keepEnd = 2;
+    if (digits.length >= 12) {
+      keepStart = 4;
+      keepEnd = 4;
+    } else if (digits.length >= 8) {
+      keepStart = 2;
+      keepEnd = 2;
+    }
+    let idx = 0;
+    const masked = raw.replace(/\d/g, (d) => {
+      const pos = idx++;
+      return pos < keepStart || pos >= digits.length - keepEnd ? d : '*';
+    });
+    return `${masked} [${digits.length}d]`;
+  };
+  return input
+    // Mask grouped ID/phone numbers (e.g. "5681 6971 4892 3605" or "1234 5678 9012" or "1234-5678-9012")
+    .replace(/\b\d{3,4}(?:[\s-]\d{3,4}){2,3}\b/g, maskRun)
+    // Mask contiguous digit runs >= 6 digits (e.g. FAN, FIN, phone, SN)
+    .replace(/\d{6,}/g, maskRun);
+}
+
 function looksLikePdf(buf: Buffer): boolean {
   return buf.length > 4 && buf.subarray(0, 4).toString('ascii') === '%PDF';
 }
@@ -1064,6 +1103,11 @@ export async function verifyFaydaSessionAndDownloadPdf(
     }
   }
 
+  // Log safe HTTP response headers from POST /api/v1/pdf for FIN debugging
+  console.log(
+    `[fayda-pdf] Response headers (FAN ****${fan.slice(-4)}): ${JSON.stringify(sanitizeHeadersForLog(res.headers))}`
+  );
+
   // Enhance the actual PDF content streams so FAN & FIN digits and labels render ultra-bold jet-black
   const enhanced = await enhancePdfFanAndFinBold(pdfBuffer, fan, extractedFin);
   if (enhanced.enhanced) {
@@ -1086,6 +1130,29 @@ export async function verifyFaydaSessionAndDownloadPdf(
   console.log(
     `[fayda-pdf] Bold enhancement: enhanced=${enhanced.enhanced} ops=${enhanced.boldedCount} FAN=${enhanced.fanBolded} FIN=${enhanced.finBolded}`
   );
+
+  // Log exact masked text snippets from each decoded text stream so we can verify whether FIN exists anywhere in the PDF
+  for (let i = 0; i < allTokenLists.length; i++) {
+    const joined = allTokenLists[i].join(' | ');
+    const masked = maskDigitsInSnippet(joined);
+    const snippet = masked.length > 1800 ? `${masked.slice(0, 1800)}... [truncated, total=${masked.length}]` : masked;
+    console.log(`[fayda-pdf] textStream[${i}] (tokens=${allTokenLists[i].length}): ${snippet}`);
+  }
+  if (enhanced.diagnostics) {
+    const d = enhanced.diagnostics;
+    const maskedBolded = d.boldedTokens.map((t) => maskDigitsInSnippet(t));
+    console.log(
+      `[fayda-pdf] PDF structure: pages=${d.pageCount} images=${d.imageStreams} pdfLibTextStreams=${d.pdfLibTextStreams} unhandledFilters=${JSON.stringify(d.unhandledFilters)} boldedTokens=${JSON.stringify(maskedBolded)}`
+    );
+    if (d.extraStreamTokenLists.length !== allTokenLists.length) {
+      for (let i = 0; i < d.extraStreamTokenLists.length; i++) {
+        const joined = d.extraStreamTokenLists[i].join(' | ');
+        const masked = maskDigitsInSnippet(joined);
+        const snippet = masked.length > 1800 ? `${masked.slice(0, 1800)}... [truncated, total=${masked.length}]` : masked;
+        console.log(`[fayda-pdf] pdfLibStream[${i}] (tokens=${d.extraStreamTokenLists[i].length}): ${snippet}`);
+      }
+    }
+  }
 
   const safeId = recordId.replace(/[^a-zA-Z0-9_-]/g, '');
   const filePath = path.resolve(PDF_DIR, `${safeId}.pdf`);
