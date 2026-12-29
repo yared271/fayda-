@@ -3,6 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { PDF_DIR } from './store.ts';
+import { enhancePdfFanAndFinBold } from './pdfEnhancer.ts';
 
 export interface FaydaConfigStatus {
   apiBaseUrlConfigured: boolean;
@@ -701,10 +702,70 @@ function pickEnglishNameFromText(text: string): string | null {
   return null;
 }
 
-function extractNameFromPdfBytes(buf: Buffer): string | null {
-  const latin = buf.toString('latin1');
+function normalizeFinDigits(raw: string, fan: string): string | null {
+  const digits = raw.replace(/[\s-]+/g, '');
+  if (!/^\d{12}$/.test(digits)) return null;
+  // Never confuse FIN (12 digits) with the 16-digit FAN or a slice of it
+  const cleanFan = fan.replace(/\D/g, '');
+  if (cleanFan && (digits === cleanFan || cleanFan.includes(digits))) return null;
+  // Reject Ethiopian mobile numbers just in case (10 digits wouldn't pass anyway, but guard 251...)
+  if (/^251[79]\d{8}$/.test(digits)) return null;
+  return digits.replace(/(\d{4})(?=\d)/g, '$1 ');
+}
 
-  // 1. Parse all PDF objects and build Font -> /ToUnicode CMap tables (essential for Identity-H / eFayda PDFs!)
+function extractFinFromTokenLists(
+  allTokenLists: string[][],
+  fan: string
+): { fin: string | null; source: 'pdf_label' | 'pdf_text' | null } {
+  const cleanFan = fan.replace(/\D/g, '');
+  const isPartOfFan = (rawMatch: string): boolean => {
+    const d = rawMatch.replace(/\D/g, '');
+    return Boolean(cleanFan && (d === cleanFan || cleanFan.includes(d)));
+  };
+
+  // Priority 1: Token immediately following a "FIN" label inside the same stream
+  for (const tokens of allTokenLists) {
+    for (let i = 0; i < tokens.length; i++) {
+      if (/\bFIN\b/i.test(tokens[i])) {
+        const inlineMatch = tokens[i].match(/\bFIN\b[\s:|\-/]{0,12}(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/i);
+        if (inlineMatch?.[1] && !isPartOfFan(inlineMatch[1])) {
+          const normalized = normalizeFinDigits(inlineMatch[1], fan);
+          if (normalized) return { fin: normalized, source: 'pdf_label' };
+        }
+        for (let j = i + 1; j <= Math.min(i + 4, tokens.length - 1); j++) {
+          const candidateMatch = tokens[j].match(/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
+          if (candidateMatch?.[1] && !isPartOfFan(candidateMatch[1])) {
+            const normalized = normalizeFinDigits(candidateMatch[1], fan);
+            if (normalized) return { fin: normalized, source: 'pdf_label' };
+          }
+        }
+      }
+    }
+  }
+
+  // Priority 2: Cross-stream label + standalone 4-4-4 FIN format (strictly excluding 16-digit FAN)
+  const combined = allTokenLists.flat();
+  const joined = combined.join(' ');
+  const labeledMatch = joined.match(/\bFIN\b[\s:|\-/]{0,16}(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/i);
+  if (labeledMatch?.[1] && !isPartOfFan(labeledMatch[1])) {
+    const normalized = normalizeFinDigits(labeledMatch[1], fan);
+    if (normalized) return { fin: normalized, source: 'pdf_label' };
+  }
+
+  // Strip 16-digit FAN patterns before scanning for standalone 4-4-4 FIN groups
+  const scrubbed = joined.replace(/(?<!\d)\d{4}[\s-]?\d{4}[\s-]?\d{4}[\s-]?\d{4}(?!\d)/g, ' ');
+  for (const m of scrubbed.matchAll(/(?<!\d)(\d{4}[\s-]\d{4}[\s-]\d{4})(?!\d)/g)) {
+    if (m[1] && !isPartOfFan(m[1])) {
+      const normalized = normalizeFinDigits(m[1], fan);
+      if (normalized) return { fin: normalized, source: 'pdf_text' };
+    }
+  }
+
+  return { fin: null, source: null };
+}
+
+function extractPdfTextTokenLists(buf: Buffer): { latin: string; allTokenLists: string[][] } {
+  const latin = buf.toString('latin1');
   const objects = parsePdfObjects(buf, latin);
   const fontCMaps = new Map<number, ParsedPdfCMap>();
   for (const [objNum, obj] of objects) {
@@ -716,7 +777,6 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
     }
   }
 
-  // Build global font alias map (/Alias -> CMap)
   const globalAliasToCMap = new Map<string, ParsedPdfCMap>();
   for (const [, obj] of objects) {
     const fontDict = obj.dict.match(/\/Font\s*<<([\s\S]*?)>>/);
@@ -729,7 +789,6 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
     }
   }
 
-  // 2. Decode ALL non-image text streams with /ToUnicode CMaps and apply exact eFayda priority picker
   const allTokenLists: string[][] = [];
   for (const [, obj] of objects) {
     const decoded = inflatePdfStream(obj);
@@ -737,7 +796,6 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
     if (!decoded.includes('Tj') && !decoded.includes('TJ')) continue;
     if (!decoded.includes('BT') && !decoded.includes('Tf')) continue;
 
-    // Prefer object-local font aliases if declared on the Form XObject/Page stream itself
     let localAliasToCMap = globalAliasToCMap;
     const localFontDict = obj.dict.match(/\/Font\s*<<([\s\S]*?)>>/);
     if (localFontDict) {
@@ -751,14 +809,20 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
     const tokens = extractTokensFromContentStream(decoded, localAliasToCMap);
     if (tokens.length > 0) {
       allTokenLists.push(tokens);
-      const best = pickBestEfaydaNameFromTokens(tokens);
-      if (best && toEfaydaSlugFilename(best)) {
-        return best;
-      }
     }
   }
 
-  // 3. Cross-stream combined fallback (in case label & name live in separate overlay streams)
+  return { latin, allTokenLists };
+}
+
+function extractNameFromParsedPdf(latin: string, allTokenLists: string[][]): string | null {
+  for (const tokens of allTokenLists) {
+    const best = pickBestEfaydaNameFromTokens(tokens);
+    if (best && toEfaydaSlugFilename(best)) {
+      return best;
+    }
+  }
+
   if (allTokenLists.length > 0) {
     const combined = allTokenLists.flat();
     const crossBest = pickBestEfaydaNameFromTokens(combined);
@@ -767,7 +831,6 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
     }
   }
 
-  // 4. Check PDF Info dictionary metadata (/Title, /Subject, /Author)
   for (const key of ['Title', 'Subject', 'Author']) {
     const match = latin.match(new RegExp(`\\/${key}\\s*\\(([^()]{3,100})\\)`));
     if (match?.[1]) {
@@ -778,7 +841,6 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
     }
   }
 
-  // 5. Broad text fallback across decoded streams
   for (const tokens of allTokenLists) {
     const picked = pickEnglishNameFromText(tokens.join(' '));
     if (picked && toEfaydaSlugFilename(picked)) {
@@ -787,6 +849,12 @@ function extractNameFromPdfBytes(buf: Buffer): string | null {
   }
 
   return null;
+}
+
+function maskFinForLog(fin: string): string {
+  const digits = fin.replace(/\D/g, '');
+  if (digits.length !== 12) return 'invalid';
+  return `${digits.slice(0, 4)} •••• ${digits.slice(-4)}`;
 }
 
 function looksLikePdf(buf: Buffer): boolean {
@@ -802,6 +870,7 @@ export async function verifyFaydaSessionAndDownloadPdf(
   buffer: Buffer;
   fileName: string;
   fullName: string;
+  fin: string | null;
 }> {
   const { baseUrl, apiKey } = requireConfiguredApi();
   const endpoint = new URL('/api/v1/pdf', baseUrl).toString();
@@ -829,9 +898,16 @@ export async function verifyFaydaSessionAndDownloadPdf(
     res.headers.get('x-resident-name') ||
     res.headers.get('x-name') ||
     '';
+  const headerFin =
+    res.headers.get('x-fin') ||
+    res.headers.get('x-fin-number') ||
+    res.headers.get('x-fayda-fin') ||
+    '';
 
   let pdfBuffer: Buffer | null = null;
   let extractedName: string | null = headerName.trim() || null;
+  let extractedFin: string | null = headerFin ? normalizeFinDigits(headerFin, fan) : null;
+  let finSource: string | null = extractedFin ? 'header' : null;
   let fileName = dispositionName || `efayda_${fan}.pdf`;
   let fullName = extractedName ? formatReadableName(extractedName) : `Fayda ID (${fan.slice(-4)})`;
 
@@ -865,6 +941,21 @@ export async function verifyFaydaSessionAndDownloadPdf(
       if (returnedName) {
         extractedName = returnedName;
         fullName = formatReadableName(returnedName);
+      }
+      const returnedFin = extractStringField(json, [
+        'fin',
+        'fin_number',
+        'finNumber',
+        'fayda_fin',
+        'faydaFin',
+        'fin_code',
+      ]);
+      if (returnedFin && !extractedFin) {
+        const normalizedFin = normalizeFinDigits(returnedFin, fan);
+        if (normalizedFin) {
+          extractedFin = normalizedFin;
+          finSource = 'api_json';
+        }
       }
       const returnedFileName = extractStringField(json, ['fileName', 'file_name', 'filename']);
       if (returnedFileName) {
@@ -931,6 +1022,9 @@ export async function verifyFaydaSessionAndDownloadPdf(
     throw new Error('Empty PDF returned from Fayda API.');
   }
 
+  // Parse PDF text streams once for both resident name and 12-digit FIN diagnostics
+  const { latin: pdfLatin, allTokenLists } = extractPdfTextTokenLists(pdfBuffer);
+
   // Ensure filename matches efayda_<full_name>.pdf whenever the resident's name is available
   let resolvedSlug: string | null = null;
   if (extractedName) {
@@ -948,7 +1042,7 @@ export async function verifyFaydaSessionAndDownloadPdf(
     }
   }
   if (!resolvedSlug) {
-    const pdfName = extractNameFromPdfBytes(pdfBuffer);
+    const pdfName = extractNameFromParsedPdf(pdfLatin, allTokenLists);
     if (pdfName) {
       const slug = toEfaydaSlugFilename(pdfName);
       if (slug) {
@@ -960,6 +1054,38 @@ export async function verifyFaydaSessionAndDownloadPdf(
   if (resolvedSlug) {
     fileName = resolvedSlug;
   }
+
+  // Extract 12-digit FIN from PDF text streams if not already provided by API headers/JSON
+  if (!extractedFin) {
+    const fromPdf = extractFinFromTokenLists(allTokenLists, fan);
+    if (fromPdf.fin) {
+      extractedFin = fromPdf.fin;
+      finSource = fromPdf.source;
+    }
+  }
+
+  // Enhance the actual PDF content streams so FAN & FIN digits and labels render ultra-bold jet-black
+  const enhanced = await enhancePdfFanAndFinBold(pdfBuffer, fan, extractedFin);
+  if (enhanced.enhanced) {
+    pdfBuffer = enhanced.buffer;
+  }
+  if (!extractedFin && enhanced.extractedFin) {
+    extractedFin = enhanced.extractedFin;
+    finSource = enhanced.finSource;
+  }
+
+  if (extractedFin) {
+    console.log(
+      `[fayda-pdf] Extracted FIN (${maskFinForLog(extractedFin)}) from ${finSource || 'unknown'} for FAN ****${fan.slice(-4)}`
+    );
+  } else {
+    console.log(
+      `[fayda-pdf] WARNING: FIN field is missing or empty during extraction for FAN ****${fan.slice(-4)} (contentType="${contentType}", pdfBytes=${pdfBuffer.length}, textStreams=${allTokenLists.length})`
+    );
+  }
+  console.log(
+    `[fayda-pdf] Bold enhancement: enhanced=${enhanced.enhanced} ops=${enhanced.boldedCount} FAN=${enhanced.fanBolded} FIN=${enhanced.finBolded}`
+  );
 
   const safeId = recordId.replace(/[^a-zA-Z0-9_-]/g, '');
   const filePath = path.resolve(PDF_DIR, `${safeId}.pdf`);
@@ -974,6 +1100,7 @@ export async function verifyFaydaSessionAndDownloadPdf(
     buffer: pdfBuffer,
     fileName,
     fullName,
+    fin: extractedFin,
   };
 }
 

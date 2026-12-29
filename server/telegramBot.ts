@@ -2449,7 +2449,7 @@ export async function verifyOtpAndCreatePdf(
 
   try {
     const recordId = crypto.randomUUID();
-    const { buffer, fileName, fullName } = await verifyFaydaSessionAndDownloadPdf(
+    const { buffer, fileName, fullName, fin } = await verifyFaydaSessionAndDownloadPdf(
       recordId,
       session.sessionId,
       otpDigits,
@@ -2486,17 +2486,24 @@ export async function verifyOtpAndCreatePdf(
         ? `\n${getAdminContactLine(user.language)}`
         : '';
 
+    const formattedFan = session.fan.replace(/\D/g, '').replace(/(\d{4})(?=\d)/g, '$1 ');
+    const idLines = [`*FAN:* \`${formattedFan}\``];
+    if (fin) {
+      idLines.push(`*FIN:* \`${fin}\``);
+    }
+    const idBlock = `\n${idLines.join('\n')}`;
+
     const doneMsg = isAdmin
       ? user.language === 'am'
-        ? '✅ PDF ተልኳል! (አድሚን — ♾️ Unlimited ፖይንት · አልተቀነሰም)'
-        : '✅ PDF sent! (Admin — ♾️ Unlimited points · 0 deducted)'
+        ? `✅ PDF ተልኳል! (አድሚን — ♾️ Unlimited ፖይንት · አልተቀነሰም)${idBlock}`
+        : `✅ PDF sent! (Admin — ♾️ Unlimited points · 0 deducted)${idBlock}`
       : isRedownload
         ? user.language === 'am'
-          ? `✅ PDF ተልኳል! (ድጋሚ ውርድ — ፖይንት አልተቀነሰም)\nቀሪ ፖይንት: *${user.points}*`
-          : `✅ PDF sent! (Re-download — no points deducted)\nPoints left: *${user.points}*`
+          ? `✅ PDF ተልኳል! (ድጋሚ ውርድ — ፖይንት አልተቀነሰም)\nቀሪ ፖይንት: *${user.points}*${idBlock}`
+          : `✅ PDF sent! (Re-download — no points deducted)\nPoints left: *${user.points}*${idBlock}`
         : user.language === 'am'
-          ? `✅ PDF ተልኳል! (1 ፖይንት ተቀንሷል · ቀሪ: *${user.points}*)${lowBalanceNote}`
-          : `✅ PDF sent! (1 point deducted · *${user.points}* left)${lowBalanceNote}`;
+          ? `✅ PDF ተልኳል! (1 ፖይንት ተቀንሷል · ቀሪ: *${user.points}*)${idBlock}${lowBalanceNote}`
+          : `✅ PDF sent! (1 point deducted · *${user.points}* left)${idBlock}${lowBalanceNote}`;
 
     return {
       ok: true,
