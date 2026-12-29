@@ -172,34 +172,97 @@ function unescapePdfLiteral(raw: string): string {
   return out;
 }
 
-function getStreamFilterInfo(dict: PDFDict): { supported: boolean; isFlate: boolean } {
+function decodeAscii85(input: Uint8Array): Buffer {
+  const out: number[] = [];
+  let tuple: number[] = [];
+
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    // Skip PDF whitespace
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 0) {
+      continue;
+    }
+    // End-of-data marker ~>
+    if (ch === 126) {
+      break;
+    }
+    // 'z' shorthand for 4 zero bytes (only valid between 5-char groups)
+    if (ch === 122) {
+      if (tuple.length !== 0) {
+        throw new Error('Invalid ASCII85 z marker inside tuple.');
+      }
+      out.push(0, 0, 0, 0);
+      continue;
+    }
+    if (ch < 33 || ch > 117) {
+      throw new Error(`Invalid ASCII85 byte: ${ch}`);
+    }
+    tuple.push(ch - 33);
+    if (tuple.length === 5) {
+      const val =
+        (((tuple[0] * 85 + tuple[1]) * 85 + tuple[2]) * 85 + tuple[3]) * 85 + tuple[4];
+      if (val > 0xffffffff) {
+        throw new Error('ASCII85 tuple overflow.');
+      }
+      out.push((val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff);
+      tuple = [];
+    }
+  }
+
+  if (tuple.length === 1) {
+    throw new Error('Invalid trailing ASCII85 byte.');
+  }
+  if (tuple.length > 1) {
+    const padCount = 5 - tuple.length;
+    for (let p = 0; p < padCount; p++) tuple.push(84); // 'u' - '!'
+    const val =
+      (((tuple[0] * 85 + tuple[1]) * 85 + tuple[2]) * 85 + tuple[3]) * 85 + tuple[4];
+    for (let b = 0; b < 4 - padCount; b++) {
+      out.push((val >>> (24 - b * 8)) & 0xff);
+    }
+  }
+
+  return Buffer.from(out);
+}
+
+type SupportedPdfFilter = 'ascii85' | 'flate';
+
+function getStreamFilterInfo(dict: PDFDict): { supported: boolean; filters: SupportedPdfFilter[]; isFlate: boolean } {
   const decodeParms = dict.get(PDFName.of('DecodeParms'));
   if (decodeParms) {
-    return { supported: false, isFlate: false };
+    return { supported: false, filters: [], isFlate: false };
   }
+  const mapName = (name: string): SupportedPdfFilter | null => {
+    if (name === '/FlateDecode' || name === '/Fl') return 'flate';
+    if (name === '/ASCII85Decode' || name === '/A85') return 'ascii85';
+    return null;
+  };
   const filter = dict.get(PDFName.of('Filter'));
   if (!filter) {
-    return { supported: true, isFlate: false };
+    return { supported: true, filters: [], isFlate: false };
   }
   if (filter instanceof PDFName) {
-    const name = filter.asString();
-    if (name === '/FlateDecode' || name === '/Fl') {
-      return { supported: true, isFlate: true };
-    }
-    return { supported: false, isFlate: false };
+    const mapped = mapName(filter.asString());
+    if (!mapped) return { supported: false, filters: [], isFlate: false };
+    return { supported: true, filters: [mapped], isFlate: true };
   }
-  if (filter instanceof PDFArray && filter.size() === 1) {
-    const first = filter.get(0);
-    if (first instanceof PDFName && (first.asString() === '/FlateDecode' || first.asString() === '/Fl')) {
-      return { supported: true, isFlate: true };
+  if (filter instanceof PDFArray && filter.size() > 0) {
+    const filters: SupportedPdfFilter[] = [];
+    for (let i = 0; i < filter.size(); i++) {
+      const item = filter.get(i);
+      if (!(item instanceof PDFName)) return { supported: false, filters: [], isFlate: false };
+      const mapped = mapName(item.asString());
+      if (!mapped) return { supported: false, filters: [], isFlate: false };
+      filters.push(mapped);
     }
+    return { supported: true, filters, isFlate: true };
   }
-  return { supported: false, isFlate: false };
+  return { supported: false, filters: [], isFlate: false };
 }
 
 function isContentCandidateStream(stream: PDFRawStream): boolean {
   const dict = stream.dict;
-  if (stream.contents.length === 0 || stream.contents.length > 1_024_000) return false;
+  if (stream.contents.length === 0 || stream.contents.length > 2_500_000) return false;
   const subtype = dict.get(PDFName.of('Subtype'));
   if (subtype instanceof PDFName) {
     const s = subtype.asString();
@@ -220,8 +283,15 @@ function inflateRawStream(stream: PDFRawStream): { text: string; isFlate: boolea
   const info = getStreamFilterInfo(stream.dict);
   if (!info.supported) return null;
   try {
-    const buf = info.isFlate ? zlib.inflateSync(stream.contents) : Buffer.from(stream.contents);
-    return { text: buf.toString('latin1'), isFlate: info.isFlate };
+    let data: Buffer = Buffer.from(stream.contents);
+    for (const f of info.filters) {
+      if (f === 'ascii85') {
+        data = decodeAscii85(data);
+      } else if (f === 'flate') {
+        data = zlib.inflateSync(data);
+      }
+    }
+    return { text: data.toString('latin1'), isFlate: info.isFlate };
   } catch {
     return null;
   }

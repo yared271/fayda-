@@ -542,9 +542,40 @@ function decodeHexWithCMap(hex: string, cmap: ParsedPdfCMap | null): string {
   return decodePdfHexString(clean);
 }
 
+function decodeAscii85Bytes(input: Buffer): Buffer {
+  const out: number[] = [];
+  let tuple: number[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13 || ch === 12 || ch === 0) continue;
+    if (ch === 126) break;
+    if (ch === 122) {
+      if (tuple.length !== 0) throw new Error('Invalid ASCII85 z marker.');
+      out.push(0, 0, 0, 0);
+      continue;
+    }
+    if (ch < 33 || ch > 117) throw new Error(`Invalid ASCII85 byte: ${ch}`);
+    tuple.push(ch - 33);
+    if (tuple.length === 5) {
+      const val = (((tuple[0] * 85 + tuple[1]) * 85 + tuple[2]) * 85 + tuple[3]) * 85 + tuple[4];
+      if (val > 0xffffffff) throw new Error('ASCII85 tuple overflow.');
+      out.push((val >>> 24) & 0xff, (val >>> 16) & 0xff, (val >>> 8) & 0xff, val & 0xff);
+      tuple = [];
+    }
+  }
+  if (tuple.length === 1) throw new Error('Invalid trailing ASCII85 byte.');
+  if (tuple.length > 1) {
+    const padCount = 5 - tuple.length;
+    for (let p = 0; p < padCount; p++) tuple.push(84);
+    const val = (((tuple[0] * 85 + tuple[1]) * 85 + tuple[2]) * 85 + tuple[3]) * 85 + tuple[4];
+    for (let b = 0; b < 4 - padCount; b++) out.push((val >>> (24 - b * 8)) & 0xff);
+  }
+  return Buffer.from(out);
+}
+
 function inflatePdfStream(obj: ParsedPdfObject | undefined): string | null {
   if (!obj || !obj.raw) return null;
-  if (obj.raw.length > 512_000) return null;
+  if (obj.raw.length > 2_500_000) return null;
   if (
     obj.dict.includes('/Subtype /Image') ||
     obj.dict.includes('/Subtype/Image') ||
@@ -557,14 +588,25 @@ function inflatePdfStream(obj: ParsedPdfObject | undefined): string | null {
   ) {
     return null;
   }
-  if (obj.dict.includes('/FlateDecode')) {
-    try {
-      return zlib.inflateSync(obj.raw).toString('latin1');
-    } catch {
-      return null;
-    }
+  const hasA85 = /\/(?:ASCII85Decode|A85)\b/.test(obj.dict);
+  const hasFlate = /\/(?:FlateDecode|Fl)\b/.test(obj.dict);
+  if (!hasA85 && !hasFlate) {
+    return obj.raw.toString('latin1');
   }
-  return obj.raw.toString('latin1');
+  try {
+    let data: Buffer = obj.raw;
+    const filterOrder = [...obj.dict.matchAll(/\/(ASCII85Decode|A85|FlateDecode|Fl)\b/g)].map((m) => m[1]);
+    for (const f of filterOrder) {
+      if (f === 'ASCII85Decode' || f === 'A85') {
+        data = decodeAscii85Bytes(data);
+      } else if (f === 'FlateDecode' || f === 'Fl') {
+        data = zlib.inflateSync(data);
+      }
+    }
+    return data.toString('latin1');
+  } catch {
+    return null;
+  }
 }
 
 function parsePdfObjects(buf: Buffer, latin: string): Map<number, ParsedPdfObject> {
