@@ -771,7 +771,7 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '• `/backup` — የሁሉም ዳታ ባካፕ (Export JSON)',
           '• `/addallpoints 2` · `/setallpoints 2` — ለሁሉም ፖይንት መጨመር',
           '• `/news መልእክት` — ለሁሉም መልእክት መላክ',
-          '• `/setstarter 2` · `/setcontact @admin`',
+          '• `/setstarter 1` · `/setcontact @admin`',
         ].join('\n')
       : [
           '🛠 *Admin Dashboard (Owner Only)*',
@@ -792,7 +792,7 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '• `/backup` — Export full backup JSON',
           '• `/addallpoints 2` · `/setallpoints 2` — Bulk user points',
           '• `/news Message` — Broadcast to all users',
-          '• `/setstarter 2` · `/setcontact @admin`',
+          '• `/setstarter 1` · `/setcontact @admin`',
         ].join('\n');
 
   const botLink = cachedBotInfo?.username ? `https://t.me/${cachedBotInfo.username}` : '';
@@ -3493,7 +3493,7 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
   if (isAdmin && text.startsWith('/setstarter ')) {
     const val = Math.floor(Number(text.split(/\s+/)[1]));
     if (!Number.isFinite(val) || val < 0 || val > 1000) {
-      await sendTelegramMessage(chatId, 'Usage: `/setstarter 2` (0 to 1000)', getMainReplyKeyboard(user.language, chatId));
+      await sendTelegramMessage(chatId, 'Usage: `/setstarter 1` (0 to 1000)', getMainReplyKeyboard(user.language, chatId));
       return;
     }
     const store = loadStore();

@@ -116,7 +116,7 @@ const ENV_STARTER_POINTS = Number(process.env.STARTER_POINTS);
 const DEFAULT_STARTER_POINTS =
   Number.isFinite(ENV_STARTER_POINTS) && ENV_STARTER_POINTS >= 0
     ? Math.min(1000, Math.floor(ENV_STARTER_POINTS))
-    : 2;
+    : 1;
 
 function ensureDirs(): void {
   if (!fs.existsSync(DATA_DIR)) {

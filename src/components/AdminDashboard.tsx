@@ -174,13 +174,13 @@ export default function AdminDashboard({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 2));
+  const [starterInput, setStarterInput] = useState(String(settings?.starterPoints ?? 1));
   const [contactInput, setContactInput] = useState(settings?.adminContact ?? '');
 
   const [addUserOpen, setAddUserOpen] = useState(false);
   const [newUserId, setNewUserId] = useState('');
   const [newUserName, setNewUserName] = useState('');
-  const [newUserPoints, setNewUserPoints] = useState('2');
+  const [newUserPoints, setNewUserPoints] = useState('1');
 
   const [bulkPointsOpen, setBulkPointsOpen] = useState(false);
   const [bulkMode, setBulkMode] = useState<'add' | 'set'>('add');
