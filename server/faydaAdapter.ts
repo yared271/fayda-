@@ -1187,3 +1187,133 @@ export async function fetchFaydaApiBalance(): Promise<{
 
   return { summary, data };
 }
+
+export async function redeemFaydaApiBalanceCode(rawCodeOrLink: string): Promise<{
+  message: string;
+  balanceSummary: string | null;
+  endpointUsed: string;
+}> {
+  const { baseUrl, apiKey } = requireConfiguredApi();
+  const trimmed = rawCodeOrLink.trim();
+  if (!trimmed) {
+    throw new Error('Please enter the API balance code or link.');
+  }
+  if (trimmed.length > 500) {
+    throw new Error('API balance code or link is too long.');
+  }
+
+  let extractedCode = trimmed;
+  let sameOriginUrl: string | null = null;
+  if (/^https?:\/\//i.test(trimmed)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error('Invalid API balance URL.');
+    }
+    if (isBlockedHost(parsed.hostname)) {
+      throw new Error('Blocked local or private host URL.');
+    }
+    if (parsed.origin === baseUrl.origin) {
+      sameOriginUrl = parsed.toString();
+    }
+    const queryCode =
+      parsed.searchParams.get('code') ||
+      parsed.searchParams.get('token') ||
+      parsed.searchParams.get('voucher') ||
+      parsed.searchParams.get('key');
+    const pathMatch = parsed.pathname.match(/\/(?:redeem|topup|top-up|voucher|recharge)\/([^/]+)$/i);
+    if (queryCode?.trim()) {
+      extractedCode = queryCode.trim();
+    } else if (pathMatch?.[1]?.trim()) {
+      extractedCode = decodeURIComponent(pathMatch[1].trim());
+    }
+  }
+
+  const configuredRedeemUrl = cleanEnvValue(
+    process.env.FAYDA_REDEEM_API_URL || process.env.FAYDA_TOPUP_API_URL || '',
+    'FAYDA_REDEEM_API_URL'
+  );
+
+  const candidates: Array<{ url: string; method: 'POST' | 'GET'; body?: Record<string, string> }> = [];
+  if (configuredRedeemUrl) {
+    const parsedRedeem = new URL(configuredRedeemUrl);
+    if (parsedRedeem.protocol !== 'https:' && parsedRedeem.protocol !== 'http:') {
+      throw new Error('FAYDA_REDEEM_API_URL must use http:// or https://');
+    }
+    if (isBlockedHost(parsedRedeem.hostname)) {
+      throw new Error('FAYDA_REDEEM_API_URL points to a blocked local/private host.');
+    }
+    candidates.push({ url: parsedRedeem.toString(), method: 'POST', body: { code: extractedCode } });
+  } else {
+    if (sameOriginUrl) {
+      candidates.push({ url: sameOriginUrl, method: 'POST', body: { code: extractedCode } });
+      candidates.push({ url: sameOriginUrl, method: 'GET' });
+    }
+    for (const p of ['/api/v1/balance/redeem', '/api/v1/balance/topup', '/api/v1/redeem', '/api/v1/topup']) {
+      candidates.push({
+        url: new URL(p, baseUrl).toString(),
+        method: 'POST',
+        body: { code: extractedCode },
+      });
+    }
+  }
+
+  let sawNotFoundCount = 0;
+  for (const candidate of candidates) {
+    const res = await fetch(candidate.url, {
+      method: candidate.method,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+        ...(candidate.method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(candidate.method === 'POST' ? { body: JSON.stringify(candidate.body || { code: extractedCode }) } : {}),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (res.status === 404 || res.status === 405) {
+      sawNotFoundCount += 1;
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new Error(await parseErrorMessage(res, `Add API balance failed (${res.status})`));
+    }
+
+    const raw = await res.text();
+    let msg = 'API balance code applied.';
+    if (raw.trim()) {
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        msg =
+          extractStringField(parsed, ['message', 'detail', 'status', 'msg', 'info']) ||
+          'API balance code applied.';
+      } catch {
+        msg = raw.trim().slice(0, 200);
+      }
+    }
+
+    let balanceSummary: string | null = null;
+    try {
+      const bal = await fetchFaydaApiBalance();
+      balanceSummary = bal.summary;
+    } catch {
+      balanceSummary = null;
+    }
+
+    return {
+      message: msg,
+      balanceSummary,
+      endpointUsed: new URL(candidate.url).pathname,
+    };
+  }
+
+  if (sawNotFoundCount > 0) {
+    throw new Error(
+      'Your API provider does not expose a standard /api/v1/balance/redeem endpoint. Ask them for the top-up endpoint URL and set it as FAYDA_REDEEM_API_URL in Render Environment Variables.'
+    );
+  }
+  throw new Error('Could not apply the API balance code.');
+}
+

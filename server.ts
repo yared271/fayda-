@@ -5,7 +5,7 @@ import path from 'node:path';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { fetchFaydaApiBalance, getFaydaConfigStatus } from './server/faydaAdapter.ts';
+import { fetchFaydaApiBalance, getFaydaConfigStatus, redeemFaydaApiBalanceCode } from './server/faydaAdapter.ts';
 import {
   PDF_DIR,
   PROOFS_DIR,
@@ -741,6 +741,20 @@ async function createApp(): Promise<void> {
       res.json(balance);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Balance check failed.' });
+    }
+  });
+
+  app.post('/api/admin/fayda/balance/redeem', requireAdmin, async (req, res) => {
+    const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
+    if (!code) {
+      res.status(400).json({ error: 'Enter the API balance code or link.' });
+      return;
+    }
+    try {
+      const result = await redeemFaydaApiBalanceCode(code);
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Could not add API balance.' });
     }
   });
 

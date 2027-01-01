@@ -19,6 +19,8 @@ export default function IntegrationSetup({
   const [testChatId, setTestChatId] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [apiBalance, setApiBalance] = useState<string | null>(null);
+  const [addBalanceOpen, setAddBalanceOpen] = useState(false);
+  const [balanceCodeInput, setBalanceCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
 
   const handleCopy = async (label: string, value: string) => {
@@ -106,6 +108,51 @@ export default function IntegrationSetup({
       } else {
         setApiBalance(data.summary || 'Retrieved');
         setFeedback(`Upstream API balance: ${data.summary || 'Retrieved'}`);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddApiBalance = async () => {
+    if (!adminToken) {
+      onRequireAuth();
+      return;
+    }
+    const code = balanceCodeInput.trim();
+    if (!code) {
+      setFeedback('Enter the API balance code or link.');
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/fayda/balance/redeem', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({ code }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        message?: string;
+        balanceSummary?: string | null;
+        error?: string;
+      };
+      if (!res.ok) {
+        setFeedback(data.error || 'Could not add API balance.');
+      } else {
+        setBalanceCodeInput('');
+        setAddBalanceOpen(false);
+        if (data.balanceSummary) {
+          setApiBalance(data.balanceSummary);
+        }
+        setFeedback(
+          data.balanceSummary
+            ? `${data.message || 'API balance added.'} New balance: ${data.balanceSummary}`
+            : data.message || 'API balance added.'
+        );
       }
     } finally {
       setBusy(false);
@@ -251,15 +298,51 @@ export default function IntegrationSetup({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={busy || !status?.fayda.ready}
-              onClick={() => void handleCheckBalance()}
-              className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Check API Balance
-            </button>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={busy || !status?.fayda.ready}
+                onClick={() => void handleCheckBalance()}
+                className="px-4 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Check API Balance
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={busy || !status?.fayda.ready}
+                onClick={() => setAddBalanceOpen((prev) => !prev)}
+                className="px-4 py-2 text-xs font-medium text-teal-800 bg-teal-50 hover:bg-teal-100 border border-teal-200 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                + Add API Balance
+              </button>
+            </div>
+            {addBalanceOpen && (
+              <div className="p-3.5 rounded-lg bg-slate-50 border border-slate-200 space-y-2.5">
+                <label className="block text-xs font-medium text-slate-700">
+                  API Balance Code or Link
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={balanceCodeInput}
+                    onChange={(e) => setBalanceCodeInput(e.target.value)}
+                    placeholder="Paste code from your API provider"
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-600"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !balanceCodeInput.trim()}
+                    onClick={() => void handleAddApiBalance()}
+                    className="px-3.5 py-2 text-xs font-medium text-white bg-teal-700 hover:bg-teal-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    {busy ? 'Adding...' : 'Add'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {status?.fayda.configError && (

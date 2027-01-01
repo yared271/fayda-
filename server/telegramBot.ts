@@ -6,6 +6,7 @@ import {
   fetchFaydaApiBalance,
   getFaydaConfigStatus,
   isForgotFanApiConfigured,
+  redeemFaydaApiBalanceCode,
   requestForgotFanByPhone,
   validateEthiopianPhone,
   validateFanOrFin,
@@ -93,7 +94,7 @@ const recentFanCooldown = new Map<string, number>();
 const awaitingPhoneForForgotChats = new Set<string>();
 const awaitingPaymentProofChats = new Set<string>();
 type PendingAdminInput = {
-  mode: 'add' | 'remove' | 'adduser' | 'news';
+  mode: 'add' | 'remove' | 'adduser' | 'news' | 'api_balance';
   targetChatId?: string;
 };
 const awaitingAdminInput = new Map<string, PendingAdminInput>();
@@ -770,6 +771,7 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '• `/report` — ዕለታዊ / ሳምንታዊ / ወርሃዊ',
           '• `/backup` — የሁሉም ዳታ ባካፕ (Export JSON)',
           '• `/addallpoints 2` · `/setallpoints 2` — ለሁሉም ፖይንት መጨመር',
+          '• `/addbalance CODE` — የAPI ባላንስ መሙላት',
           '• `/news መልእክት` — ለሁሉም መልእክት መላክ',
           '• `/setstarter 1` · `/setcontact @admin`',
         ].join('\n')
@@ -791,6 +793,7 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
           '• `/report` — Daily / Weekly / Monthly',
           '• `/backup` — Export full backup JSON',
           '• `/addallpoints 2` · `/setallpoints 2` — Bulk user points',
+          '• `/addbalance CODE` — Top up Fayda API balance',
           '• `/news Message` — Broadcast to all users',
           '• `/setstarter 1` · `/setcontact @admin`',
         ].join('\n');
@@ -856,6 +859,9 @@ function buildAdminHomePayload(lang: BotLanguage): { text: string; replyMarkup: 
       [
         { text: lang === 'am' ? '➕ በID ጨምር' : '➕ Add User (ID)', callback_data: 'adm_adduser' },
         { text: lang === 'am' ? '💰 API ሂሳብ' : '💰 API Balance', callback_data: 'admin_balance' },
+      ],
+      [
+        { text: lang === 'am' ? '➕ API ባላንስ ሙላ (Add Balance)' : '➕ Add API Balance', callback_data: 'admin_add_api_balance' },
       ],
       [
         { text: lang === 'am' ? '💾 ባካፕ (Backup)' : '💾 Backup', callback_data: 'adm_backup' },
@@ -2954,12 +2960,49 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
           await sendTelegramMessage(
             chatId,
             `💰 *Fayda API Balance*\n• \`${bal.summary}\``,
-            { inline_keyboard: [[{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }]] }
+            {
+              inline_keyboard: [
+                [
+                  {
+                    text: user.language === 'am' ? '➕ API ባላንስ ሙላ (Add Balance)' : '➕ Add API Balance',
+                    callback_data: 'admin_add_api_balance',
+                  },
+                ],
+                [{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }],
+              ],
+            }
           );
         } catch (err) {
           const msgText = err instanceof Error ? err.message : 'Unable to fetch balance.';
-          await sendTelegramMessage(chatId, `❌ ${msgText}`, getMainReplyKeyboard(user.language, chatId));
+          await sendTelegramMessage(chatId, `❌ ${msgText}`, {
+            inline_keyboard: [
+              [
+                {
+                  text: user.language === 'am' ? '➕ API ባላንስ ሙላ (Add Balance)' : '➕ Add API Balance',
+                  callback_data: 'admin_add_api_balance',
+                },
+              ],
+              [{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }],
+            ],
+          });
         }
+        return;
+      }
+
+      if (cbData === 'admin_add_api_balance') {
+        awaitingAdminInput.set(chatId, { mode: 'api_balance' });
+        void telegramRequest('answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {});
+        await sendTelegramMessage(
+          chatId,
+          user.language === 'am'
+            ? '💰 *Add API Balance*\n\nከFayda API አቅራቢው የተላከልዎትን **ኮድ ወይም ሊንክ** ይላኩ።\nለመሰረዝ `/cancel` ይጫኑ።'
+            : '💰 *Add API Balance*\n\nSend the **code or link** from your Fayda API provider.\nSend `/cancel` to abort.',
+          {
+            inline_keyboard: [
+              [{ text: user.language === 'am' ? '❌ ሰርዝ' : '❌ Cancel', callback_data: 'adm_home' }],
+            ],
+          }
+        );
         return;
       }
 
@@ -3520,6 +3563,37 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
     return;
   }
 
+  if (isAdmin && (text === '/addbalance' || text.startsWith('/addbalance '))) {
+    const code = text.slice('/addbalance'.length).trim();
+    if (!code) {
+      awaitingAdminInput.set(chatId, { mode: 'api_balance' });
+      await sendTelegramMessage(
+        chatId,
+        user.language === 'am'
+          ? '💰 ከFayda API አቅራቢው የተላከልዎትን **ኮድ ወይም ሊንክ** ይላኩ። ለመሰረዝ `/cancel` ይጫኑ።'
+          : '💰 Send the **code or link** from your Fayda API provider. Send `/cancel` to abort.',
+        { inline_keyboard: [[{ text: '❌ Cancel', callback_data: 'adm_home' }]] }
+      );
+      return;
+    }
+    try {
+      const result = await redeemFaydaApiBalanceCode(code);
+      const reply = [
+        `✅ *${safeMdText(result.message)}*`,
+        ...(result.balanceSummary ? [`💰 *API Balance:* \`${result.balanceSummary}\``] : []),
+      ].join('\n');
+      await sendTelegramMessage(chatId, reply, {
+        inline_keyboard: [[{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }]],
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Could not add API balance.';
+      await sendTelegramMessage(chatId, `❌ ${safeMdText(errMsg)}`, {
+        inline_keyboard: [[{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }]],
+      });
+    }
+    return;
+  }
+
   // Sending a valid 16-digit FAN ALWAYS takes priority and triggers OTP immediately regardless of active menu/mode
   const directFanCheck = validateFanOrFin(text);
   if (directFanCheck.valid) {
@@ -3565,6 +3639,29 @@ export async function handleTelegramUpdate(update: TelegramUpdate): Promise<void
               : `✅ *News Broadcast Sent!*\n• Delivered: *${result.sentCount}/${result.totalTargets}* users${result.failedCount ? `\n• Failed: *${result.failedCount}*` : ''}`;
         const home = buildAdminHomePayload(user.language);
         await sendTelegramMessage(chatId, summary, home.replyMarkup);
+        return;
+      }
+
+      if (pending.mode === 'api_balance') {
+        awaitingAdminInput.delete(chatId);
+        try {
+          const result = await redeemFaydaApiBalanceCode(text);
+          const reply = [
+            `✅ *${safeMdText(result.message)}*`,
+            ...(result.balanceSummary ? [`💰 *API Balance:* \`${result.balanceSummary}\``] : []),
+          ].join('\n');
+          await sendTelegramMessage(chatId, reply, {
+            inline_keyboard: [[{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }]],
+          });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : 'Could not add API balance.';
+          await sendTelegramMessage(chatId, `❌ ${safeMdText(errMsg)}`, {
+            inline_keyboard: [
+              [{ text: '🔁 Try Again', callback_data: 'admin_add_api_balance' }],
+              [{ text: '⬅️ Back to Admin', callback_data: 'adm_home' }],
+            ],
+          });
+        }
         return;
       }
 
